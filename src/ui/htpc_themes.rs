@@ -215,13 +215,36 @@ fn safe_relative_path(rel: &str) -> Option<PathBuf> {
     (!clean.as_os_str().is_empty()).then_some(clean)
 }
 
-fn file_url(path: &Path) -> String {
+/// A `file://` URL QML can load `path` from.
+///
+/// On Windows `canonicalize` answers with the verbatim prefix (`\\?\E:\…`), which no URL parser
+/// takes for a drive: it is stripped. The characters a URL reads as syntax (`%`, `#`, `?`) and
+/// the space are escaped — a ROM folder named `Jogos #2` is a real path.
+pub fn file_url(path: &Path) -> String {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = canonical.to_string_lossy().replace('\\', "/");
-    if text.starts_with('/') {
-        format!("file://{text}")
+    let text = text
+        .strip_prefix("//?/UNC/")
+        .map(|share| format!("//{share}"))
+        .or_else(|| text.strip_prefix("//?/").map(str::to_string))
+        .unwrap_or(text);
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '%' => escaped.push_str("%25"),
+            '#' => escaped.push_str("%23"),
+            '?' => escaped.push_str("%3F"),
+            ' ' => escaped.push_str("%20"),
+            other => escaped.push(other),
+        }
+    }
+    if escaped.starts_with("//") {
+        // A network share: `file://server/share/…`.
+        format!("file:{escaped}")
+    } else if escaped.starts_with('/') {
+        format!("file://{escaped}")
     } else {
-        format!("file:///{text}")
+        format!("file:///{escaped}")
     }
 }
 
@@ -621,6 +644,20 @@ pub fn resolve_colors(
 mod tests {
     use super::*;
     use crate::ui::themes;
+
+    #[test]
+    fn a_file_url_has_no_verbatim_prefix_and_escapes_url_syntax() {
+        let dir = std::env::temp_dir().join(format!("zeebx url #2 {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a%b.gif");
+        std::fs::write(&file, b"").unwrap();
+        let url = file_url(&file);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(url.starts_with("file:///"), "{url}");
+        assert!(!url.contains('?') && !url.contains('\\') && !url.contains(' '), "{url}");
+        assert!(url.contains("/zeebx%20url%20%232%20"), "{url}");
+        assert!(url.ends_with("/a%25b.gif"), "{url}");
+    }
 
     #[test]
     fn builtin_zwheel_hd_is_always_loaded() {

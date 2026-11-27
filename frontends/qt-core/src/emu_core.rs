@@ -24,6 +24,7 @@ use zeebx::library::{self, Game};
 use zeebx::session::Z_WHEEL;
 use zeebx::input::bindings::Device;
 use zeebx::ui::calibration::{Calibration, Status};
+use zeebx::ui::zwheel_assets::ZWheelAssets;
 use zeebx::ui::zwheel_metadata::{self, ZWheelMetadata, GameEntry};
 use zeebx::ui::debug_panel;
 use zeebx::ui::{updater, discord};
@@ -186,6 +187,10 @@ pub struct Core {
     pub z_wheel: Option<PathBuf>,
     /// Covers, names, logos and descriptions the Z-Wheel carries for the games.
     pub zwheel_metadata: Option<ZWheelMetadata>,
+    /// The Z-Wheel's files, for the HTPC themes. Opened the first time one is asked for — the
+    /// desktop interface never asks — and dropped with the Z-Wheel. `Some(None)`: tried, and the
+    /// package could not be read.
+    zwheel_assets: Option<Option<ZWheelAssets>>,
     /// The image for games that have none.
     fallback: Option<Image>,
     /// Changes on every scan. It goes into the image addresses: Qt caches them by address, and
@@ -257,6 +262,7 @@ impl Core {
             search: String::new(),
             z_wheel: None,
             zwheel_metadata: None,
+            zwheel_assets: None,
             fallback: icon::decode(FALLBACK_IMAGE).ok(),
             generation: 0,
             sidecar_covers: HashMap::new(),
@@ -306,6 +312,7 @@ impl Core {
     pub fn refresh_z_wheel(&mut self) {
         self.z_wheel = library::z_wheel_for(self.settings.z_wheel_path.as_deref(), &self.games);
         self.zwheel_metadata = self.z_wheel.as_deref().and_then(ZWheelMetadata::load);
+        self.zwheel_assets = None;
         self.generation = self.generation.wrapping_add(1);
         self.rebuild_list();
     }
@@ -588,6 +595,52 @@ impl Core {
         self.zwheel_metadata.as_ref()?.info(class_id)
     }
 
+    /// The offscreen GL context shared with Qt Quick, created the first time something asks for
+    /// it — a game, or a 3D scene of the Z-Wheel. `None` when the GPU cannot provide it.
+    pub fn gl_context(&mut self) -> Option<Arc<glow::Context>> {
+        if self.gl.is_none() {
+            match qt_context() {
+                Ok((context, gpu)) => {
+                    self.gl = Some(context);
+                    self.gpu = Some(gpu);
+                }
+                Err(error) => eprintln!("{error}"),
+            }
+        }
+        self.gl.clone()
+    }
+
+    /// The folder of the row's game's stage scene in the Z-Wheel (`assets/stage_slides/<id>`),
+    /// for the featured games that have one.
+    pub fn zwheel_scene_folder(&self, line: usize) -> Option<String> {
+        self.info(line)?.scene.clone()
+    }
+
+    /// The Z-Wheel's file at `relative` (to its module folder), on disk. See
+    /// [`zeebx::ui::zwheel_assets`].
+    pub fn zwheel_asset(&mut self, relative: &str) -> Option<PathBuf> {
+        let package = self.z_wheel.as_deref()?;
+        self.zwheel_assets
+            .get_or_insert_with(|| ZWheelAssets::open(package))
+            .as_mut()?
+            .path(relative)
+    }
+
+    /// The file `name` in the Z-Wheel's folder for the row's game: its box art folder, or with
+    /// `scene` its stage scene's. `None` for a game the Z-Wheel does not know or has no scene for.
+    pub fn zwheel_game_asset(&mut self, line: usize, scene: bool, name: &str) -> Option<PathBuf> {
+        let info = self.info(line)?;
+        let folder = match scene {
+            true => info.scene.clone()?,
+            false => info.folder.clone(),
+        };
+        // The name alone: a theme asks for a file of the game's folder, not for a way out of it.
+        if name.contains(['/', '\\']) {
+            return None;
+        }
+        self.zwheel_asset(&format!("{folder}/{name}"))
+    }
+
     /// The image of the game at index `index` in `games`. See [`zwheel_metadata::game_image`].
     pub fn cover(&mut self, index: usize) -> Option<&Image> {
         let game = self.games.get(index)?;
@@ -846,14 +899,8 @@ impl Core {
     /// Replaces the session with the one of the game at `path`. On failure, the previous one
     /// carries on, as in egui.
     fn open(&mut self, path: &Path) -> Result<(), String> {
-        if self.gl.is_none() {
-            match qt_context() {
-                Ok((context, gpu)) => {
-                    self.gl = Some(context);
-                    self.gpu = Some(gpu);
-                }
-                Err(error) => eprintln!("{error} — continuing with the software rasterizer"),
-            }
+        if self.gl_context().is_none() {
+            eprintln!("continuing with the software rasterizer");
         }
         self.key_events.clear();
         // The calibration counts belong to the session: the new one starts from zero.

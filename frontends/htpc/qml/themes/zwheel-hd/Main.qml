@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Window
 
 import zeebx
 import zeebx.htpc
@@ -24,6 +25,13 @@ Item {
     property int total: 0
     property int version: 0
     property string clockText: Qt.formatTime(new Date(), "HH:mm")
+
+    // Files from the user's own Z-Wheel package, empty when there is none: Zeebx ships none of
+    // them, and every element below that uses one has a drawn fallback. Read once — the package
+    // only changes from the settings, which rebuild the theme.
+    readonly property bool zwheel: htpc.zwheelAvailable()
+    readonly property string zwheelBackdrop: zwheel ? htpc.zwheelAsset("stage_background.bmp") : ""
+    readonly property string zwheelOpening: zwheel ? htpc.zwheelAsset("opening_low.gif") : ""
 
     function dependsOn(versions, value) {
         return value
@@ -77,6 +85,12 @@ Item {
     }
 
     function handleCommand(code) {
+        // Any button skips the opening, and does nothing else: the press that skips it must not
+        // also launch the game under it.
+        if (opening.visible) {
+            opening.finish()
+            return
+        }
         switch (code) {
         case 2: // Left
             if (activeTab === 0 && total > 0)
@@ -126,6 +140,16 @@ Item {
             GradientStop { position: 0.0; color: htpc.bgColor }
             GradientStop { position: 1.0; color: htpc.bgAltColor }
         }
+    }
+
+    // The Z-Wheel's own stage backdrop, tinted by the palette underneath.
+    Image {
+        anchors.fill: parent
+        source: theme.zwheelBackdrop
+        visible: source != ""
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        opacity: 0.35
     }
 
     // Soft ambient accent aura behind the center stage
@@ -472,12 +496,64 @@ Item {
                 anchors.right: parent.right
                 clip: true
 
+                // The chosen game's 3D slide from the user's Z-Wheel, when it has one, live in
+                // place of its cover — as the Z-Wheel shows the featured games. Loaded only once
+                // the cursor rests: scrolling through the list must not read and upload a scene
+                // per game passed. Moving on drops the scene at once, so the next game's cover
+                // never sits under the previous game's slide.
+                Timer {
+                    id: sceneSettle
+                    interval: 350
+                    onTriggered: {
+                        const line = theme.line(theme.cursor)
+                        slide.folder = (theme.zwheel && theme.total > 0) ? htpc.zwheelSceneFolder(line) : ""
+                        slide.line = slide.folder !== "" ? line : -1
+                    }
+                }
+                function dropScene() {
+                    slide.folder = ""
+                    slide.line = -1
+                    sceneSettle.restart()
+                }
+                Connections {
+                    target: theme
+                    function onCursorChanged() { boxStage.dropScene() }
+                    function onVersionChanged() { boxStage.dropScene() }
+                }
+
+                ZWheelScene {
+                    id: slide
+                    // The library row whose slide is shown, -1 for none: its cover steps aside.
+                    property int line: -1
+                    anchors.fill: parent
+                    // Over the side covers, as the stage is in front on the console.
+                    z: 30
+                    model: folder !== "" ? "slidemodel.qxm" : ""
+                    animation: folder !== "" ? "slideanim.qxa" : ""
+                    pixelRatio: Screen.devicePixelRatio
+                    // Hidden the moment the cursor leaves, not one frame later when the
+                    // next `advance` clears it: the cover comes back in that same frame.
+                    visible: ready && line !== -1
+                    opacity: visible ? 1 : 0
+                    Behavior on opacity { NumberAnimation { duration: 250 } }
+                    onErrorChanged: if (error !== "") console.warn("Z-Wheel slide:", error)
+
+                    // Running even without a scene: the call after the folder is dropped is
+                    // what takes the old picture off and clears `ready`.
+                    FrameAnimation {
+                        running: theme.visible && theme.zwheel
+                        onTriggered: slide.advance(frameTime)
+                    }
+                }
+
+                // Three covers: the chosen one and one on each side. Five slots, so the cover
+                // coming in and the one going out can fade during a scroll instead of popping.
                 Repeater {
-                    model: 9
+                    model: 5
 
                     Item {
                         id: box
-                        readonly property int k: Math.round(theme.position) - 4 + index
+                        readonly property int k: Math.round(theme.position) - 2 + index
                         readonly property real d: k - theme.position
                         readonly property real zoom: 1.0 / (1.0 + 0.36 * Math.abs(d))
                         readonly property real baseHeight: Math.max(120, boxStage.height * 0.90)
@@ -487,16 +563,31 @@ Item {
                         )
                         readonly property real aspect: coverImg.sourceSize.height > 0
                             ? coverImg.sourceSize.width / coverImg.sourceSize.height : 0.77
-                        readonly property real step: baseHeight * 0.68
+                        // How far a side cover sits from the centre: out towards the edges, to
+                        // leave the chosen game's 3D slide — wider than a cover — room to move,
+                        // but never so far that a side cover is cut off by the stage.
+                        readonly property real sideWidth: baseHeight / 1.36 * aspect
+                        readonly property real reach: Math.min(baseHeight * 1.32,
+                            boxStage.width / 2 - sideWidth / 2 - 12)
                         readonly property bool chosen: Math.abs(d) < 0.5
+                        // Its 3D slide is on the stage instead.
+                        readonly property bool staged: chosen && slide.ready && slide.line === theme.line(k)
 
-                        visible: theme.total > 0 && Math.abs(d) < 3.6
+                        visible: theme.total > 0 && Math.abs(d) < 1.6
                         z: 20 - Math.abs(d)
                         height: baseHeight * zoom
                         width: Math.min(height * aspect, boxStage.width * 0.42)
-                        x: boxStage.width / 2 + step * (d < 0 ? -1 : 1) * Math.pow(Math.abs(d) * 1.32, 0.82) - width / 2
+                        x: boxStage.width / 2 + reach * (d < 0 ? -1 : 1) * Math.pow(Math.abs(d), 0.82) - width / 2
                         y: (boxStage.height - height) / 2
-                        opacity: Math.max(0, Math.min(1, 1.0 - 0.26 * Math.abs(d)))
+                        // Full at the centre, 0.74 at the sides, gone by 1.6 slots out. Under
+                        // its slide the cover crossfades with the scene's own fade-in.
+                        //
+                        // **No animation of its own.** These items are slots: during a scroll the
+                        // middle one starts showing the next game, and an opacity animating there
+                        // made that game's cover blink out and fade back in.
+                        opacity: (staged ? 1 - slide.opacity : 1)
+                            * (Math.abs(d) <= 1 ? 1.0 - 0.26 * Math.abs(d)
+                               : Math.max(0, 0.74 * (1.6 - Math.abs(d)) / 0.6))
 
                         transform: Rotation {
                             origin.x: box.width / 2
@@ -730,6 +821,35 @@ Item {
                 text: theme.tr("htpc.prompt.quick_menu") + ": " + htpc.promptQuick
                 color: htpc.mutedColor
                 font.pixelSize: 13
+            }
+        }
+    }
+
+    // The Z-Wheel's opening, played once when the theme comes up, on the palette's background.
+    Rectangle {
+        id: opening
+        anchors.fill: parent
+        color: htpc.bgColor
+        visible: theme.zwheelOpening !== "" && !done
+        property bool done: false
+
+        function finish() {
+            done = true
+        }
+
+        AnimatedImage {
+            anchors.fill: parent
+            source: theme.zwheelOpening
+            fillMode: Image.PreserveAspectFit
+            playing: opening.visible
+            // GIFs loop on their own; the opening is shown once.
+            onCurrentFrameChanged: {
+                if (frameCount > 0 && currentFrame === frameCount - 1)
+                    opening.finish()
+            }
+            onStatusChanged: {
+                if (status === AnimatedImage.Error)
+                    opening.finish()
             }
         }
     }

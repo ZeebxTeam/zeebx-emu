@@ -1,4 +1,4 @@
-/// Builds the shared `zeebx` QML module (`GameScreen`, `Library`, `Language`, `SettingsModel`,
+/// Builds the shared `zeebx` QML module (`GameScreen`, `ZWheelScene`, `Library`, `Language`, `SettingsModel`,
 /// `Saves`, `Notices`, `Theme`), the OpenGL / frame C++ glue and the shared QRC assets used by
 /// both `zeebx-qt` (desktop) and `zeebx-htpc` (10-foot UI).
 fn main() {

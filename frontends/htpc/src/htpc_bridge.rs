@@ -210,6 +210,37 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "syncAfterGlobalChange"]
         fn sync_after_global_change(self: Pin<&mut HtpcController>);
+
+        /// Whether a Z-Wheel package is set or was found: the `zwheel*` URLs below can only be
+        /// non-empty when it is.
+        #[qinvokable]
+        #[cxx_name = "zwheelAvailable"]
+        fn zwheel_available(self: &HtpcController) -> bool;
+
+        /// A `file://` URL for the Z-Wheel's file at `path`, relative to its module folder
+        /// (`opening_low.gif`, `stage_background.bmp`, `assets/...`), or an empty string.
+        #[qinvokable]
+        #[cxx_name = "zwheelAsset"]
+        fn zwheel_asset(self: &HtpcController, path: &QString) -> QString;
+
+        /// A `file://` URL for `name` in the Z-Wheel's folder for the game at library row `line`
+        /// (`boxartlg.jpg`, `boxart.bmp`, `rating.jpg`, `description_pt.txt`), or an empty string.
+        #[qinvokable]
+        #[cxx_name = "zwheelGameAsset"]
+        fn zwheel_game_asset(self: &HtpcController, line: i32, name: &QString) -> QString;
+
+        /// Like `zwheelGameAsset`, in the game's stage scene folder (`slidemodel.qxm`,
+        /// `slideanim.qxa`, the `.qxt` textures). Only the featured games have one.
+        #[qinvokable]
+        #[cxx_name = "zwheelSceneAsset"]
+        fn zwheel_scene_asset(self: &HtpcController, line: i32, name: &QString) -> QString;
+
+        /// The game's stage scene folder, relative to the Z-Wheel's module folder, for a
+        /// `ZWheelScene`'s `folder` (with `slidemodel.qxm` and `slideanim.qxa`). Empty when the
+        /// game has no scene.
+        #[qinvokable]
+        #[cxx_name = "zwheelSceneFolder"]
+        fn zwheel_scene_folder(self: &HtpcController, line: i32) -> QString;
     }
 
     impl cxx_qt::Initialize for HtpcController {}
@@ -875,6 +906,31 @@ impl qobject::HtpcController {
         self.as_mut().set_slot_serial(next);
     }
 
+    pub fn zwheel_available(&self) -> bool {
+        emu_core::with(|core| core.z_wheel.is_some())
+    }
+
+    pub fn zwheel_asset(&self, path: &QString) -> QString {
+        let path = String::from(path);
+        asset_url(emu_core::with(|core| core.zwheel_asset(&path)))
+    }
+
+    pub fn zwheel_game_asset(&self, line: i32, name: &QString) -> QString {
+        game_asset_url(line, name, false)
+    }
+
+    pub fn zwheel_scene_asset(&self, line: i32, name: &QString) -> QString {
+        game_asset_url(line, name, true)
+    }
+
+    pub fn zwheel_scene_folder(&self, line: i32) -> QString {
+        let Ok(line) = usize::try_from(line) else {
+            return QString::default();
+        };
+        let folder = emu_core::with(|core| core.zwheel_scene_folder(line));
+        QString::from(&folder.unwrap_or_default())
+    }
+
     pub fn slot_has_thumbnail(&self, slot: i32) -> bool {
         let Ok(index) = usize::try_from(slot) else {
             return false;
@@ -1005,4 +1061,19 @@ impl qobject::FolderBrowser {
             self.enter(0);
         }
     }
+}
+
+/// The URL QML loads a Z-Wheel file from, or an empty string: QML tests the string, and an
+/// `Image` with an empty source draws nothing instead of logging an error.
+fn asset_url(path: Option<PathBuf>) -> QString {
+    path.map(|path| QString::from(&htpc_themes::file_url(&path)))
+        .unwrap_or_default()
+}
+
+fn game_asset_url(line: i32, name: &QString, scene: bool) -> QString {
+    let Ok(line) = usize::try_from(line) else {
+        return QString::default();
+    };
+    let name = String::from(name);
+    asset_url(emu_core::with(|core| core.zwheel_game_asset(line, scene, &name)))
 }

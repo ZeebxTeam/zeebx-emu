@@ -80,6 +80,35 @@ Every theme is loaded inside the host shell (`HtpcMain.qml`) and receives:
 - `property var host`: shell actions (`launchGame(line)`, `launchZWheel()`, `openDetails(line)`, `openSettings()`, `showToast(msg, isError)`)
 - `function handleCommand(code)`: receives unified gamepad/keyboard navigation codes (`0` Up, `1` Down, `2` Left, `3` Right, `4` Confirm, `5` Back, `6` ActionX, `7` ActionY, `8` TabPrev, `9` TabNext, `10` Start, `11` Select)
 
+### Z-Wheel Assets in Themes
+
+Zeebx ships **none** of the Z-Wheel's files. When a Z-Wheel is set in the settings or found in the ROM folder, themes can read its files straight from the user's package (a loose folder or a `.zip`; zipped files are extracted to the cache the first time they are asked for):
+
+- `htpc.zwheelAvailable()`: whether a Z-Wheel package is set or was found
+- `htpc.zwheelAsset(path)`: a `file://` URL for `path`, relative to the package's module folder (`mod/<id>/`), e.g. `"opening_low.gif"`, `"stage_background.bmp"`, `"transitions.png"`, `"sounds_bgdmusic1.mp3"`, `"assets/faq/pt/controls.jpg"`
+- `htpc.zwheelGameAsset(line, name)`: a file in the Z-Wheel's folder for the game at library row `line`: `"boxartlg.jpg"`, `"boxart.bmp"`, `"rating.jpg"`, `"description_pt.txt"`
+- `htpc.zwheelSceneAsset(line, name)`: a file in the game's 3D stage scene, for the featured games that have one: `"slidemodel.qxm"`, `"slideanim.qxa"`, `"slidebanner.qxt"`
+
+Each returns an empty string when the file (or the Z-Wheel) is not there, and names ignore case, as on the console. A theme must always have a fallback for the empty case. The built-in Z-Wheel HD theme uses the stage backdrop behind the wheel and plays the opening once on start (any button skips it).
+
+- `htpc.zwheelSceneFolder(line)`: the game's stage scene folder, for a `ZWheelScene`; empty when it has none
+
+**`ZWheelScene`** (from `import zeebx`) draws a Z-Wheel 3D scene live, over whatever is behind it:
+
+```qml
+ZWheelScene {
+    id: scene
+    folder: htpc.zwheelSceneFolder(line)            // "" = the module folder
+    model: folder !== "" ? "slidemodel.qxm" : ""   // the stage: "stage_top_model.qxm"
+    animation: folder !== "" ? "slideanim.qxa" : "" // the stage: "stage_top_anim.qxa"
+    pixelRatio: Screen.devicePixelRatio
+    visible: ready
+    FrameAnimation { running: true; onTriggered: scene.advance(frameTime) }
+}
+```
+
+Properties: `fps` (30), `playing`, `yaw`/`pitch` in degrees and `zoom` (1 = framed whole) for the camera; read-only `ready`, `frames` and `error`. Keep calling `advance(seconds)` after clearing `model`: that call is what takes the old picture off. The camera and the lighting are Zeebx's own for now, not yet the Z-Wheel's — see `docs/implementation/33-qx-formats.md`.
+
 See [`qml/themes/zwheel-hd/Main.qml`](qml/themes/zwheel-hd/Main.qml) as the complete reference implementation. If an external theme fails to load, `zeebx-htpc` automatically falls back to `zwheel-hd` so the user is never locked out.
 
 ### Per-Theme Color Configuration

@@ -10,6 +10,7 @@ pub mod emu_core;
 pub mod library;
 pub mod settings;
 pub mod theme;
+pub mod zwheel_scene;
 
 use std::process::ExitCode;
 

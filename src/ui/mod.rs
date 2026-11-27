@@ -18,6 +18,8 @@ pub const REPOSITORY: &str = "https://github.com/ZeebxTeam/zeebx-emu";
 pub const DISCORD: &str = "https://discord.gg/D96HjsKTPa";
 
 pub mod zwheel_metadata;
+// No gate either: it only resolves the Z-Wheel's files on disk; drawing them is up to each frontend.
+pub mod zwheel_assets;
 // No gate: it is only the rule for when the notice opens and goes away; drawing it is up to each
 // window.
 pub mod calibration;

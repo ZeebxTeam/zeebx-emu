@@ -27,10 +27,6 @@ const SCENES: &str = "asset_cache";
 /// The type of the stage scenes in the `ASSETS` table. The others are the help pages (6 and 7) and
 /// the cover folders (8).
 const SCENE_KIND: i64 = 5;
-/// The QX texture format of the logos: color-only ATITC, 8-byte blocks.
-const QXT_ATC_RGB: u32 = 0x0c;
-/// The header of a `.qxt` before the texels.
-const QXT_HEADER: usize = 40;
 
 /// What the Z-Wheel keeps about a game.
 #[derive(Debug, Clone, Default)]
@@ -43,6 +39,13 @@ pub struct GameEntry {
     pub logo: Option<Image>,
     /// The age rating (`rating.jpg`).
     pub rating: Option<Image>,
+    /// The game's folder in the package, relative to the module folder (`assets/games/<game_id>`):
+    /// where the box art, the rating and the descriptions are. The HTPC themes read from it
+    /// through [`crate::ui::zwheel_assets`].
+    pub folder: String,
+    /// The folder of the game's first scene on the stage (`assets/stage_slides/<dslid>`), when it
+    /// has one: the model, its animation and its textures.
+    pub scene: Option<String>,
 }
 
 impl GameEntry {
@@ -160,10 +163,12 @@ impl ZWheelMetadata {
             let rating = source
                 .read(&format!("{dir}/rating.jpg"))
                 .and_then(|data| icon::decode(&data).ok());
-            let logo = scenes.get(&game_id).and_then(|scene| {
-                let scene = scene.trim_start_matches("./").trim_end_matches('/');
-                qx_texture(&source.read(&format!("{scene}/slidebanner.qxt"))?)
-            });
+            let scene = scenes
+                .get(&game_id)
+                .map(|scene| scene.trim_start_matches("./").trim_end_matches('/').to_string());
+            let logo = scene
+                .as_ref()
+                .and_then(|scene| qx_texture(&source.read(&format!("{scene}/slidebanner.qxt"))?));
             records.insert(
                 class_id,
                 GameEntry {
@@ -172,6 +177,8 @@ impl ZWheelMetadata {
                     cover,
                     logo,
                     rating,
+                    folder: dir.to_string(),
+                    scene,
                 },
             );
         }
@@ -184,6 +191,11 @@ impl ZWheelMetadata {
 
     pub fn len(&self) -> usize {
         self.records.len()
+    }
+
+    /// Every game the Z-Wheel knows, in no particular order.
+    pub fn entries(&self) -> impl Iterator<Item = &GameEntry> {
+        self.records.values()
     }
 }
 
@@ -218,30 +230,14 @@ fn read_scenes(data: &[u8]) -> rusqlite::Result<HashMap<i64, String>> {
     Ok(scenes)
 }
 
-/// A QXEngine texture, in the only format the logos use.
-///
-/// The header has the signature `QX\0\0QXT\0`, the width at `+12`, the height at `+16` and the
-/// format at `+20`; the texels start at `+40`. The model textures use other formats, which are
-/// left for when the models get read.
+/// A QXEngine texture's largest level. The logos are colour-only ATITC, but any format the
+/// reader knows is taken.
 fn qx_texture(data: &[u8]) -> Option<Image> {
-    if data.get(..8)? != b"QX\0\0QXT\0" {
-        return None;
-    }
-    let field = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
-    let (width, height, format) = (field(12)? as usize, field(16)? as usize, field(20)?);
-    let blocks = width.div_ceil(4) * height.div_ceil(4) * 8;
-    if format != QXT_ATC_RGB || width == 0 || height == 0 || width * height > 1024 * 1024 {
-        return None;
-    }
-    let texels = data.get(QXT_HEADER..QXT_HEADER + blocks)?;
-    let rgba = crate::video::atc::decode(texels, width, height, false)
-        .into_iter()
-        .flatten()
-        .collect();
+    let texture = crate::video::qx::Texture::parse(data).ok()?;
     Some(Image {
-        width,
-        height,
-        rgba,
+        width: texture.width(),
+        height: texture.height(),
+        rgba: texture.rgba(0)?,
     })
 }
 
@@ -309,13 +305,13 @@ fn clean_description(data: &[u8]) -> String {
 }
 
 /// Where the package files come from: a folder, or a zip with the prefix up to the module folder.
-enum Source {
+pub(crate) enum Source {
     Dir(PathBuf),
     Zip(zip::ZipArchive<std::fs::File>, String),
 }
 
 impl Source {
-    fn open(path: &Path) -> Option<Self> {
+    pub(crate) fn open(path: &Path) -> Option<Self> {
         let is_zip = path
             .extension()
             .and_then(|e| e.to_str())
@@ -336,7 +332,7 @@ impl Source {
         find_database(&dir, 3).map(Self::Dir)
     }
 
-    fn read(&mut self, relative: &str) -> Option<Vec<u8>> {
+    pub(crate) fn read(&mut self, relative: &str) -> Option<Vec<u8>> {
         match self {
             Self::Dir(dir) => std::fs::read(dir.join(relative)).ok(),
             Self::Zip(file, prefix) => {
@@ -439,7 +435,9 @@ mod real_package {
         let with_cover = zwheel_metadata.records.values().filter(|f| f.cover.is_some()).count();
         let with_logo = zwheel_metadata.records.values().filter(|f| f.logo.is_some()).count();
         println!("{with_logo} with a logo");
-        assert_eq!(with_logo, 12);
+        // 12 in TecToy's package; a package with slides added after it (`50100`, whose tile is
+        // RGB888 rather than ATITC) has more.
+        assert!(with_logo >= 12, "{with_logo}");
         let alien = zwheel_metadata
             .records
             .values()
