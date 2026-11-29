@@ -366,6 +366,10 @@ pub struct Settings {
     /// emulation, audio, input and save settings while keeping TV-only choices separate from the
     /// desktop window geometry.
     pub htpc: HtpcSettings,
+    /// The games marked as favorites, by [`crate::library::game_key`] — the ClassID when the game
+    /// has one —, so renaming or moving a package keeps the mark. In the shared file and not under
+    /// `htpc`: they are the player's, whichever interface marked them.
+    pub favorites: std::collections::BTreeSet<String>,
 }
 
 /// Preferences specific to the HTPC frontend (`zeebx-htpc`).
@@ -1327,6 +1331,7 @@ mod tests {
                 music: false,
                 music_volume: 80,
             },
+            favorites: ["01081970".to_string(), "zeebx_golf".to_string()].into(),
         };
         settings.save_to(&path).unwrap();
 

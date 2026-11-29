@@ -731,6 +731,40 @@ impl Core {
         self.ports_changed();
     }
 
+    /// The key a list row's favorite mark is stored under: [`zeebx::library::game_key`], from
+    /// the ClassID the scan already read when the game has one. `game_key` itself opens the
+    /// package again to read it, and a theme asks for every row it draws, at every scroll step.
+    fn favorite_key(&self, line: usize) -> Option<String> {
+        let &(_, index) = self.list.get(line)?;
+        let game = self.games.get(index)?;
+        match game.clsid {
+            Some(class_id) => Some(format!("{class_id:08x}")),
+            None => zeebx::library::game_key(&game.path),
+        }
+    }
+
+    /// Whether the game at list row `line` is a favorite.
+    pub fn is_favorite(&self, line: usize) -> bool {
+        self.favorite_key(line)
+            .is_some_and(|key| self.settings.favorites.contains(&key))
+    }
+
+    /// Marks or unmarks the game at `line`, saves, and says whether it is a favorite now.
+    pub fn toggle_favorite(&mut self, line: usize) -> Option<bool> {
+        let key = self.favorite_key(line)?;
+        let now = !self.settings.favorites.remove(&key);
+        if now {
+            self.settings.favorites.insert(key);
+        }
+        self.save_settings_file();
+        Some(now)
+    }
+
+    /// The list rows that are favorites, in list order.
+    pub fn favorite_lines(&self) -> Vec<usize> {
+        (0..self.list.len()).filter(|&line| self.is_favorite(line)).collect()
+    }
+
     /// Updates `settings.roms_dir`, saves `settings.json`, and rescans the library.
     pub fn set_roms_dir(&mut self, dir: PathBuf) {
         self.settings.roms_dir = Some(dir);

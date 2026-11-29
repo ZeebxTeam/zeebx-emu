@@ -184,6 +184,20 @@ ApplicationWindow {
         detailsOverlay.reset()
     }
 
+    // Marks or unmarks a game as a favorite, from the library or the details: says so, and
+    // refreshes what shows it. True when it is a favorite now.
+    function toggleFavorite(line) {
+        const now = library.toggleFavorite(line)
+        const title = library.item(line).title || ""
+        HtpcController.playSound(now ? "confirm" : "back")
+        showToast(tr(now ? "htpc.favorites.added" : "htpc.favorites.removed").replace("{title}", title), false)
+        if (detailsOpen && selectedLine === line)
+            selectedDetails = library.details(line)
+        if (themeLoader.item && typeof themeLoader.item.refreshModel === "function")
+            themeLoader.item.refreshModel()
+        return now
+    }
+
     function closeDetails() {
         HtpcController.playSound("back")
         detailsOpen = false

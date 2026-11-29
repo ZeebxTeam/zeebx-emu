@@ -33,6 +33,8 @@ Rectangle {
             HtpcController.playSound("launch")
             host.closeDetails()
             host.launchGame(line)
+        } else if (code === 6 && line >= 0) {
+            host.toggleFavorite(line)
         } else if (code === 5 || code === 7) {
             host.closeDetails()
         }
@@ -102,7 +104,7 @@ Rectangle {
                 spacing: 12
 
                 Text {
-                    text: details.title !== undefined ? details.title : ""
+                    text: (details.favorite ? "★  " : "") + (details.title !== undefined ? details.title : "")
                     color: HtpcController.textColor
                     font.pixelSize: 24
                     font.bold: true
@@ -171,6 +173,27 @@ Rectangle {
                                 host.closeDetails()
                                 host.launchGame(modal.line)
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        radius: 10
+                        color: "transparent"
+                        border.width: 1
+                        border.color: HtpcController.accentColor
+                        Layout.preferredHeight: 52
+                        Layout.preferredWidth: favLbl.implicitWidth + 32
+
+                        PromptHint {
+                            id: favLbl
+                            anchors.centerIn: parent
+                            buttons: ["west"]
+                            text: details.favorite ? modal.tr("htpc.prompt.unfavorite") : modal.tr("htpc.prompt.favorite")
+                            size: 28
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: host.toggleFavorite(modal.line)
                         }
                     }
 

@@ -23,8 +23,13 @@ Item {
     property var htpc: HtpcController
     property var host: null
 
-    // 0 = All games, 1 = Favorites (not marked yet: a placeholder for now)
+    // 0 = All games, 1 = Favorites
     property int activeTab: 0
+    // The library rows the tab shows, in order: every row for All, the starred ones for
+    // Favorites. Everything below reads the games through `line(k)`, which maps into it.
+    property var view: []
+    // Where each tab's cursor was, so going back to a tab finds the same game.
+    property var cursors: [0, 0]
     property int cursor: 0
     property real position: 0
     property int total: 0
@@ -52,13 +57,25 @@ Item {
     }
 
     function line(k) {
-        return total > 0 ? ((k % total) + total) % total : 0
+        return total > 0 ? view[((k % total) + total) % total] : 0
     }
 
+    // Rebuilds the tab's rows: after a scan, a tab change, or a favorite marked or unmarked.
     function refreshModel() {
         if (!library)
             return
-        total = library.lines()
+        const rows = []
+        if (activeTab === 1) {
+            const favorites = library.favoriteLines()
+            for (let i = 0; i < favorites.length; i++)
+                rows.push(favorites[i])
+        } else {
+            const count = library.lines()
+            for (let i = 0; i < count; i++)
+                rows.push(i)
+        }
+        view = rows
+        total = rows.length
         if (total === 0) {
             cursor = 0
             position = 0
@@ -68,25 +85,6 @@ Item {
 
     onLibraryChanged: refreshModel()
     onVisibleChanged: if (visible) launching = false
-
-    // The Z-Wheel's own interface sounds, when its package is there: the wheel's roll for each
-    // game, its key click for the menus, its transition to confirm and its alert. The host puts
-    // the built-in ones back when the theme changes.
-    Component.onCompleted: {
-        if (!zwheel)
-            return
-        const sounds = {
-            "move": "sounds_roll2_v2.wav",
-            "navigate": "sounds_keyboard2.wav",
-            "confirm": "sounds_transitioning.wav",
-            "error": "sounds_alert.wav",
-        }
-        for (const cue in sounds) {
-            const url = htpc.zwheelAsset(sounds[cue])
-            if (url !== "")
-                htpc.setSound(cue, url)
-        }
-    }
 
     Connections {
         target: theme.library
@@ -115,7 +113,7 @@ Item {
     }
 
     function step(delta) {
-        if (activeTab !== 0 || total === 0) {
+        if (total === 0) {
             htpc.playSound("error")
             return
         }
@@ -126,7 +124,7 @@ Item {
     function launch() {
         if (launching || !host)
             return
-        if (activeTab !== 0 || total === 0) {
+        if (total === 0) {
             htpc.playSound("error")
             return
         }
@@ -146,9 +144,47 @@ Item {
         }
     }
 
+    // The stage leaves towards one side and the other tab's comes in from the other.
     function switchTab() {
-        activeTab = activeTab === 0 ? 1 : 0
+        if (tabSwitch.running)
+            return
+        tabSwitch.direction = activeTab === 0 ? 1 : -1
+        tabSwitch.restart()
         htpc.playSound("tab")
+    }
+
+    function changeTab() {
+        const saved = cursors.slice()
+        saved[activeTab] = cursor
+        cursors = saved
+        activeTab = activeTab === 0 ? 1 : 0
+        refreshModel()
+        cursor = total > 0 ? cursors[activeTab] : 0
+        position = cursor
+    }
+
+    SequentialAnimation {
+        id: tabSwitch
+        property int direction: 1
+        ParallelAnimation {
+            NumberAnimation { target: library0; property: "opacity"; to: 0; duration: 140; easing.type: Easing.InCubic }
+            NumberAnimation { target: stageShift; property: "x"; to: -tabSwitch.direction * 120 * theme.u; duration: 140; easing.type: Easing.InCubic }
+        }
+        ScriptAction { script: theme.changeTab() }
+        ParallelAnimation {
+            NumberAnimation { target: library0; property: "opacity"; to: 1; duration: 260; easing.type: Easing.OutCubic }
+            NumberAnimation { target: stageShift; property: "x"; from: tabSwitch.direction * 120 * theme.u; to: 0; duration: 320; easing.type: Easing.OutCubic }
+        }
+    }
+
+    // X marks or unmarks the chosen game; the host saves it, says so and refreshes the rows.
+    function toggleFavorite() {
+        if (total === 0 || !host) {
+            htpc.playSound("error")
+            return
+        }
+        if (host.toggleFavorite(line(cursor)))
+            starBurst.restart()
     }
 
     function handleCommand(code) {
@@ -170,8 +206,11 @@ Item {
         case 4: // Confirm / Play
             launch()
             break
+        case 6: // Action X / Favorite
+            toggleFavorite()
+            break
         case 7: // Action Y / Details
-            if (activeTab === 0 && total > 0 && host) {
+            if (total > 0 && host) {
                 host.openDetails(line(cursor))
             }
             break
@@ -183,7 +222,7 @@ Item {
     }
 
     readonly property var currentGame: dependsOn(
-        [version, cursor],
+        [version, cursor, activeTab],
         (library && total > 0) ? library.item(line(cursor)) : ({})
     )
 
@@ -475,15 +514,8 @@ Item {
     Item {
         id: library0
         anchors.fill: parent
-        // The tabs slide past each other: All leaves to the left as Favorites comes in from the
-        // right, and back. Hidden only once faded out, so the move is seen both ways.
-        opacity: theme.activeTab === 0 ? 1 : 0
-        visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-        transform: Translate {
-            x: theme.activeTab === 0 ? 0 : -120 * theme.u
-            Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
-        }
+        // Both tabs use this stage; `tabSwitch` slides it out and back in when the tab changes.
+        transform: Translate { id: stageShift }
 
         // The logos, as the console's wheel shows them: a strip that turns with the covers.
         Item {
@@ -625,6 +657,27 @@ Item {
                 FrameAnimation {
                     running: theme.visible && theme.zwheel
                     onTriggered: slide.advance(frameTime)
+                }
+            }
+
+            // A favorite marked: a star bursts out of the chosen cover.
+            Text {
+                id: burst
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: -parent.height * 0.08
+                z: 40
+                text: "★"
+                color: htpc.accentColor
+                font.pixelSize: 220 * theme.u
+                opacity: 0
+                scale: 0.3
+            }
+            ParallelAnimation {
+                id: starBurst
+                NumberAnimation { target: burst; property: "scale"; from: 0.3; to: 1.7; duration: 560; easing.type: Easing.OutCubic }
+                SequentialAnimation {
+                    NumberAnimation { target: burst; property: "opacity"; from: 0; to: 0.95; duration: 90 }
+                    NumberAnimation { target: burst; property: "opacity"; to: 0; duration: 470; easing.type: Easing.InQuad }
                 }
             }
 
@@ -775,6 +828,27 @@ Item {
                         border.color: box.chosen ? htpc.accentColor : Qt.rgba(1, 1, 1, 0.12)
                     }
 
+                    // A favorite's star, on the case's corner.
+                    Rectangle {
+                        visible: !!box.game.favorite
+                        anchors.top: parent.top
+                        anchors.right: parent.right
+                        anchors.margins: -14 * theme.u
+                        width: 46 * theme.u
+                        height: width
+                        radius: width / 2
+                        color: htpc.accentColor
+                        border.width: 3 * theme.u
+                        border.color: htpc.bgColor
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "★"
+                            color: htpc.accentTextColor
+                            font.pixelSize: 26 * theme.u
+                        }
+                    }
+
                     MouseArea {
                         anchors.fill: parent
                         onClicked: {
@@ -902,43 +976,7 @@ Item {
             width: Math.min(parent.width - 160 * theme.u, 900 * theme.u)
 
             Text {
-                width: parent.width
-                horizontalAlignment: Text.AlignHCenter
-                text: theme.library ? theme.library.empty : ""
-                color: htpc.textColor
-                font.pixelSize: 34 * theme.u
-                font.weight: Font.DemiBold
-                wrapMode: Text.Wrap
-            }
-            PromptHint {
-                anchors.horizontalCenter: parent.horizontalCenter
-                buttons: ["select"]
-                text: theme.tr("htpc.prompt.settings")
-                size: 34 * theme.u
-                onClicked: if (theme.host) theme.host.openSettings()
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Tab 1: Favorites — nothing to mark them with yet, so it says how it will work
-    // -------------------------------------------------------------------------
-    Item {
-        anchors.fill: parent
-        opacity: theme.activeTab === 1 ? 1 : 0
-        visible: opacity > 0.01
-        Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
-        transform: Translate {
-            x: theme.activeTab === 1 ? 0 : 120 * theme.u
-            Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
-        }
-
-        Column {
-            anchors.centerIn: parent
-            spacing: 22 * theme.u
-            width: Math.min(parent.width - 160 * theme.u, 900 * theme.u)
-
-            Text {
+                visible: theme.activeTab === 1
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "★"
                 color: htpc.accentColor
@@ -947,11 +985,20 @@ Item {
             Text {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
-                text: theme.tr("htpc.favorites.empty")
+                text: theme.activeTab === 1 ? theme.tr("htpc.favorites.empty")
+                    : (theme.library ? theme.library.empty : "")
                 color: htpc.textColor
                 font.pixelSize: 34 * theme.u
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
+            }
+            PromptHint {
+                anchors.horizontalCenter: parent.horizontalCenter
+                buttons: theme.activeTab === 1 ? ["west"] : ["select"]
+                text: theme.activeTab === 1 ? theme.tr("htpc.favorites.how") : theme.tr("htpc.prompt.settings")
+                color: htpc.mutedColor
+                size: 34 * theme.u
+                onClicked: if (theme.activeTab === 0 && theme.host) theme.host.openSettings()
             }
         }
     }
@@ -970,7 +1017,7 @@ Item {
             spacing: 40 * theme.u
 
             PromptHint {
-                visible: theme.activeTab === 0 && theme.total > 0
+                visible: theme.total > 0
                 buttons: ["south"]
                 text: theme.tr("htpc.prompt.play")
                 strong: true
@@ -978,11 +1025,18 @@ Item {
                 onClicked: theme.launch()
             }
             PromptHint {
-                visible: theme.activeTab === 0 && theme.total > 0
+                visible: theme.total > 0
                 buttons: ["north"]
                 text: theme.tr("htpc.prompt.details")
                 size: 36 * theme.u
                 onClicked: theme.handleCommand(7)
+            }
+            PromptHint {
+                visible: theme.total > 0
+                buttons: ["west"]
+                text: theme.currentGame.favorite ? theme.tr("htpc.prompt.unfavorite") : theme.tr("htpc.prompt.favorite")
+                size: 36 * theme.u
+                onClicked: theme.toggleFavorite()
             }
             PromptHint {
                 buttons: ["select"]

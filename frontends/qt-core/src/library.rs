@@ -80,6 +80,21 @@ pub mod qobject {
         #[cxx_name = "keyId"]
         fn key_id(self: &Library, line: i32) -> QString;
 
+        /// Whether the row's game is a favorite (also `item(line).favorite`).
+        #[qinvokable]
+        #[cxx_name = "isFavorite"]
+        fn is_favorite(self: &Library, line: i32) -> bool;
+
+        /// Marks or unmarks the row's game as a favorite, and says whether it is one now.
+        #[qinvokable]
+        #[cxx_name = "toggleFavorite"]
+        fn toggle_favorite(self: &Library, line: i32) -> bool;
+
+        /// The rows that are favorites, in list order.
+        #[qinvokable]
+        #[cxx_name = "favoriteLines"]
+        fn favorite_lines(self: &Library) -> QList_i32;
+
         /// What the details window shows about the row's game.
         #[qinvokable]
         fn details(self: &Library, line: i32) -> QMap_QString_QVariant;
@@ -364,7 +379,27 @@ impl qobject::Library {
         ] {
             item.insert(QString::from(name), self.data(&index, role));
         }
+        item.insert(QString::from("favorite"), QVariant::from(&self.is_favorite(line)));
         item
+    }
+
+    pub fn is_favorite(&self, line: i32) -> bool {
+        let Ok(line) = usize::try_from(line) else {
+            return false;
+        };
+        emu_core::with(|emu_core| emu_core.is_favorite(line))
+    }
+
+    pub fn toggle_favorite(&self, line: i32) -> bool {
+        let Ok(line) = usize::try_from(line) else {
+            return false;
+        };
+        emu_core::with(|emu_core| emu_core.toggle_favorite(line)).unwrap_or(false)
+    }
+
+    pub fn favorite_lines(&self) -> QList<i32> {
+        let lines = emu_core::with(|emu_core| emu_core.favorite_lines());
+        QList::from(lines.into_iter().map(|line| line as i32).collect::<Vec<_>>())
     }
 
     pub fn open(&self, line: i32) -> QString {
