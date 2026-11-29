@@ -11,8 +11,12 @@ Rectangle {
     property var details: ({})
     property int line: -1
     required property var host
+    // Open or closed. Not `visible`: the modal stays on screen while it closes, so the closing
+    // can be seen.
+    property bool shown: false
 
-    color: "#cc000000"
+    color: "transparent"
+    visible: shown || card.opacity > 0.01
 
     function dependsOn(versions, value) {
         return value
@@ -34,13 +38,33 @@ Rectangle {
         }
     }
 
-    MouseArea {
+    Rectangle {
         anchors.fill: parent
-        onClicked: host.closeDetails()
+        color: "#000000"
+        opacity: modal.shown ? 0.8 : 0
+        Behavior on opacity { NumberAnimation { duration: 200 } }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: host.closeDetails()
+        }
     }
 
     Rectangle {
+        id: card
         anchors.centerIn: parent
+        // It pops out of the middle, overshooting a little, as the controller panel pops out of
+        // its pill; closing is quicker and without the bounce.
+        scale: modal.shown ? 1 : 0.8
+        opacity: modal.shown ? 1 : 0
+        Behavior on scale {
+            NumberAnimation {
+                duration: modal.shown ? 320 : 140
+                easing.type: modal.shown ? Easing.OutBack : Easing.InCubic
+                easing.overshoot: 1.6
+            }
+        }
+        Behavior on opacity { NumberAnimation { duration: modal.shown ? 160 : 140 } }
         width: Math.min(parent.width - 80, 820)
         height: Math.min(parent.height - 80, 480)
         radius: 18

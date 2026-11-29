@@ -178,6 +178,7 @@ ApplicationWindow {
             return
         selectedLine = line
         selectedDetails = library.details(line)
+        HtpcController.playSound("pop")
         detailsOpen = true
         HtpcController.muteNavigation()
         detailsOverlay.reset()
@@ -747,7 +748,7 @@ ApplicationWindow {
         GameDetails {
             id: detailsOverlay
             anchors.fill: parent
-            visible: root.detailsOpen && !root.playing && !root.settingsOpen
+            shown: root.detailsOpen && !root.playing && !root.settingsOpen
             z: 55
             details: root.selectedDetails
             line: root.selectedLine

@@ -1,10 +1,9 @@
 import QtQuick
-import QtQuick.Layouts
 
 import zeebx
 import zeebx.htpc
 
-// 100% gamepad-driven 2-column HTPC settings screen.
+// 100% gamepad-driven HTPC settings screen: categories as tabs across the top, options below.
 // Shares settings.json with zeebx-qt and adds HTPC theme selection, per-theme palette & accent
 // colors, button prompts, Quick Menu combo, TV overscan and in-app ROMs folder picker.
 Rectangle {
@@ -18,7 +17,6 @@ Rectangle {
     property int rowIndex: 0
     property int revision: 0
 
-    color: HtpcController.bgColor
 
     function dependsOn(versions, value) {
         return value
@@ -386,10 +384,12 @@ Rectangle {
         const cats = categories()
         const rows = rowsForCategory(categoryIndex)
         if (code === 8) {
+            direction = -1
             categoryIndex = (categoryIndex - 1 + cats.length) % cats.length
             rowIndex = 0
             HtpcController.playSound("tab")
         } else if (code === 9) {
+            direction = 1
             categoryIndex = (categoryIndex + 1) % cats.length
             rowIndex = 0
             HtpcController.playSound("tab")
@@ -408,227 +408,381 @@ Rectangle {
         }
     }
 
-    ColumnLayout {
-        anchors.fill: parent
-        spacing: 0
+    // -------------------------------------------------------------------------
+    // The screen: the categories as tabs across the top, switched with the bumpers, and the
+    // chosen category's options in a column below. Every size is in 1080p pixels times `u`.
+    // -------------------------------------------------------------------------
+    readonly property real u: Math.max(0.5, height / 1080)
+    // Which way the last category change went (-1 left, 1 right): the options slide in from it.
+    property int direction: 1
 
-        // Top Header
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 74
-            color: HtpcController.surfaceSolidColor
+    onCategoryIndexChanged: {
+        listView.positionViewAtBeginning()
+        enter.restart()
+    }
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 28
-                anchors.rightMargin: 28
-                spacing: 16
+    function onOff(value) {
+        if (value === tr("controls.port.on"))
+            return 1
+        if (value === tr("common.off"))
+            return 0
+        return -1
+    }
 
-                ColumnLayout {
-                    spacing: 2
-                    Text {
-                        text: settingsView.tr("htpc.settings.title")
-                        color: HtpcController.textColor
-                        font.pixelSize: 22
-                        font.bold: true
-                    }
-                    Text {
-                        text: settingsView.tr("htpc.settings.shared_hint")
-                        color: HtpcController.mutedColor
-                        font.pixelSize: 13
-                    }
-                }
+    // The Lucide glyphs of the categories (the font `zeebx-qt` embeds, see `tools/icons.py`).
+    readonly property var icons: [0xe0ff, 0xe247, 0xe11d, 0xe1ab, 0xe0df, 0xe154]
 
-                Item { Layout.fillWidth: true }
+    FontLoader {
+        id: iconFont
+        source: "qrc:/zeebx/lucide.ttf"
+    }
 
-                PromptHint {
-                    buttons: ["east"]
-                    text: settingsView.tr("htpc.prompt.back")
-                    size: 30
-                    onClicked: host.closeSettings()
-                }
+    gradient: Gradient {
+        GradientStop { position: 0.0; color: HtpcController.bgAltColor }
+        GradientStop { position: 0.45; color: HtpcController.bgColor }
+        GradientStop { position: 1.0; color: HtpcController.bgColor }
+    }
+
+    // Header: the title, and the way back.
+    Item {
+        x: 64 * settingsView.u
+        y: 40 * settingsView.u
+        width: parent.width - 128 * settingsView.u
+        height: 64 * settingsView.u
+
+        Column {
+            anchors.verticalCenter: parent.verticalCenter
+
+            Text {
+                text: settingsView.tr("htpc.settings.title")
+                color: HtpcController.textColor
+                font.pixelSize: 40 * settingsView.u
+                font.weight: Font.Bold
+            }
+            Text {
+                text: settingsView.tr("htpc.settings.shared_hint")
+                color: HtpcController.mutedColor
+                font.pixelSize: 16 * settingsView.u
             }
         }
 
+        PromptHint {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            buttons: ["east"]
+            text: settingsView.tr("htpc.prompt.back")
+            size: 34 * settingsView.u
+            onClicked: host.closeSettings()
+        }
+    }
+
+    // The tabs, with the bumpers that switch them at each end and a pill that slides to the
+    // chosen one.
+    Item {
+        id: tabBar
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 140 * settingsView.u
+        width: tabRow.width
+        height: 64 * settingsView.u
+
         Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: HtpcController.borderColor
+            id: tabPill
+            readonly property Item target: tabRepeater.count > settingsView.categoryIndex
+                ? tabRepeater.itemAt(settingsView.categoryIndex) : null
+            x: target ? tabRow.x + tabs.x + target.x : 0
+            width: target ? target.width : 0
+            height: parent.height
+            radius: height / 2
+            color: HtpcController.accentColor
+            Behavior on x { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
+            Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.OutCubic } }
         }
 
-        // Two-column body
-        RowLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: 0
+        Row {
+            id: tabRow
+            height: parent.height
+            spacing: 18 * settingsView.u
 
-            // Left Categories Sidebar
-            Rectangle {
-                Layout.fillHeight: true
-                Layout.preferredWidth: 270
-                color: HtpcController.surfaceColor
+            ButtonGlyph {
+                anchors.verticalCenter: parent.verticalCenter
+                button: "left_shoulder"
+                size: 36 * settingsView.u
+            }
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 18
-                    spacing: 8
+            Row {
+                id: tabs
+                height: parent.height
+                spacing: 6 * settingsView.u
 
-                    Repeater {
-                        model: settingsView.dependsOn([Language.version], settingsView.categories())
+                Repeater {
+                    id: tabRepeater
+                    model: settingsView.dependsOn([Language.version], settingsView.categories())
 
-                        Rectangle {
-                            readonly property bool active: index === settingsView.categoryIndex
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 48
-                            radius: 10
-                            color: active ? HtpcController.accentColor : "transparent"
+                    Item {
+                        readonly property bool active: index === settingsView.categoryIndex
+                        height: tabs.height
+                        width: tabContent.width + 44 * settingsView.u
+
+                        Row {
+                            id: tabContent
+                            anchors.centerIn: parent
+                            spacing: 10 * settingsView.u
 
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
-                                anchors.left: parent.left
-                                anchors.leftMargin: 16
-                                anchors.right: parent.right
-                                anchors.rightMargin: 12
-                                elide: Text.ElideRight
+                                font.family: iconFont.name
+                                font.pixelSize: 24 * settingsView.u
+                                text: String.fromCharCode(settingsView.icons[index] || 0)
+                                color: parent.parent.active ? HtpcController.accentTextColor : HtpcController.mutedColor
+                                Behavior on color { ColorAnimation { duration: 200 } }
+                            }
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
                                 text: modelData.label
-                                color: active ? HtpcController.accentTextColor : HtpcController.mutedColor
-                                font.pixelSize: 15
-                                font.bold: active
+                                color: parent.parent.active ? HtpcController.accentTextColor : HtpcController.mutedColor
+                                font.pixelSize: 21 * settingsView.u
+                                font.weight: parent.parent.active ? Font.Bold : Font.DemiBold
+                                Behavior on color { ColorAnimation { duration: 200 } }
                             }
+                        }
 
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: {
-                                    settingsView.categoryIndex = index
-                                    settingsView.rowIndex = 0
-                                }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: {
+                                if (index === settingsView.categoryIndex)
+                                    return
+                                settingsView.direction = index > settingsView.categoryIndex ? 1 : -1
+                                settingsView.categoryIndex = index
+                                settingsView.rowIndex = 0
+                                HtpcController.playSound("tab")
                             }
                         }
                     }
-
-                    Item { Layout.fillHeight: true }
                 }
             }
 
-            Rectangle {
-                Layout.fillHeight: true
-                width: 1
-                color: HtpcController.borderColor
-            }
-
-            // Right Options Panel
-            Item {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 28
-                    spacing: 10
-
-                    Repeater {
-                        model: settingsView.dependsOn(
-                            [Language.version, HtpcController.themeVersion, coreSettings.version, settingsView.revision, settingsView.categoryIndex],
-                            settingsView.rowsForCategory(settingsView.categoryIndex)
-                        )
-
-                        Rectangle {
-                            readonly property bool focused: index === settingsView.rowIndex
-                            Layout.fillWidth: true
-                            Layout.preferredHeight: 60
-                            radius: 12
-                            color: focused ? HtpcController.accentSoftColor : HtpcController.surfaceColor
-                            border.width: focused ? 2 : 1
-                            border.color: focused ? HtpcController.accentColor : HtpcController.borderColor
-
-                            RowLayout {
-                                anchors.fill: parent
-                                anchors.leftMargin: 20
-                                anchors.rightMargin: 20
-                                spacing: 16
-
-                                Text {
-                                    text: modelData.label
-                                    color: HtpcController.textColor
-                                    font.pixelSize: 16
-                                    font.bold: focused
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                }
-
-                                Rectangle {
-                                    visible: modelData.value !== ""
-                                    radius: 8
-                                    color: focused ? HtpcController.accentColor : HtpcController.bgAltColor
-                                    Layout.preferredHeight: 34
-                                    Layout.preferredWidth: Math.min(340, valText.implicitWidth + 28)
-
-                                    Text {
-                                        id: valText
-                                        anchors.centerIn: parent
-                                        width: parent.width - 16
-                                        horizontalAlignment: Text.AlignHCenter
-                                        elide: Text.ElideMiddle
-                                        text: (modelData.kind === "cycle" || modelData.kind === "core_cycle" || modelData.kind === "volume")
-                                            ? ("‹  " + modelData.value + "  ›")
-                                            : modelData.value
-                                        color: focused ? HtpcController.accentTextColor : HtpcController.textColor
-                                        font.pixelSize: 14
-                                        font.bold: true
-                                    }
-                                }
-                            }
-
-                            MouseArea {
-                                anchors.fill: parent
-                                onClicked: settingsView.applyRow(index, 1)
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillHeight: true }
-                }
-            }
-        }
-
-        // Bottom Prompts Footer
-        Rectangle {
-            Layout.fillWidth: true
-            height: 1
-            color: HtpcController.borderColor
-        }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: 48
-            color: HtpcController.surfaceSolidColor
-
-            Row {
+            ButtonGlyph {
                 anchors.verticalCenter: parent.verticalCenter
-                anchors.left: parent.left
-                anchors.leftMargin: 28
-                spacing: 32
+                button: "right_shoulder"
+                size: 36 * settingsView.u
+            }
+        }
+    }
 
-                PromptHint {
-                    buttons: ["south"]
-                    text: settingsView.tr("htpc.prompt.change")
-                    size: 28
+    // The chosen category's options.
+    Item {
+        id: content
+        anchors.horizontalCenter: parent.horizontalCenter
+        y: 250 * settingsView.u
+        width: Math.min(parent.width - 160 * settingsView.u, 1240 * settingsView.u)
+        height: parent.height - y - 110 * settingsView.u
+
+        // A new category slides in from the side the bumper went to.
+        ParallelAnimation {
+            id: enter
+            NumberAnimation {
+                target: slide; property: "x"
+                from: settingsView.direction * 90 * settingsView.u; to: 0
+                duration: 320; easing.type: Easing.OutCubic
+            }
+            NumberAnimation {
+                target: content; property: "opacity"
+                from: 0; to: 1
+                duration: 240; easing.type: Easing.OutCubic
+            }
+        }
+
+        transform: Translate { id: slide }
+
+        ListView {
+            id: listView
+            anchors.fill: parent
+            clip: true
+            spacing: 12 * settingsView.u
+            currentIndex: settingsView.rowIndex
+            highlightMoveDuration: 180
+            highlightResizeDuration: 0
+            preferredHighlightBegin: height * 0.2
+            preferredHighlightEnd: height * 0.8
+            highlightRangeMode: ListView.ApplyRange
+            boundsBehavior: Flickable.StopAtBounds
+            model: settingsView.dependsOn(
+                [Language.version, HtpcController.themeVersion, coreSettings.version, settingsView.revision, settingsView.categoryIndex],
+                settingsView.rowsForCategory(settingsView.categoryIndex)
+            )
+
+            // The focus: it glides from row to row instead of jumping.
+            highlight: Rectangle {
+                radius: 16 * settingsView.u
+                color: HtpcController.accentSoftColor
+                border.width: 3 * settingsView.u
+                border.color: HtpcController.accentColor
+            }
+
+            delegate: Item {
+                id: row
+                readonly property bool focused: index === settingsView.rowIndex
+                readonly property int switchState: settingsView.onOff(modelData.value)
+                readonly property bool cycles: modelData.kind === "cycle" || modelData.kind === "core_cycle"
+                width: listView.width
+                height: 78 * settingsView.u
+
+                Rectangle {
+                    anchors.fill: parent
+                    radius: 16 * settingsView.u
+                    color: row.focused ? "transparent" : HtpcController.surfaceColor
+                    border.width: row.focused ? 0 : 1
+                    border.color: HtpcController.borderColor
                 }
-                PromptHint {
-                    buttons: ["dpad"]
-                    text: settingsView.tr("htpc.prompt.change")
-                    size: 28
+
+                Text {
+                    anchors.left: parent.left
+                    anchors.leftMargin: 28 * settingsView.u
+                    anchors.right: valueArea.left
+                    anchors.rightMargin: 24 * settingsView.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modelData.label
+                    color: HtpcController.textColor
+                    font.pixelSize: 23 * settingsView.u
+                    font.weight: row.focused ? Font.DemiBold : Font.Normal
+                    elide: Text.ElideRight
                 }
-                PromptHint {
-                    buttons: ["left_shoulder", "right_shoulder"]
-                    text: settingsView.tr("htpc.prompt.category")
-                    size: 28
+
+                Item {
+                    id: valueArea
+                    anchors.right: parent.right
+                    anchors.rightMargin: 24 * settingsView.u
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(row.width * 0.55, valueRow.implicitWidth)
+                    height: parent.height
+
+                    Row {
+                        id: valueRow
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 14 * settingsView.u
+
+                        // On / off: a switch.
+                        Rectangle {
+                            visible: row.switchState >= 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 72 * settingsView.u
+                            height: 38 * settingsView.u
+                            radius: height / 2
+                            color: row.switchState === 1 ? HtpcController.accentColor : Qt.rgba(1, 1, 1, 0.14)
+                            Behavior on color { ColorAnimation { duration: 160 } }
+
+                            Rectangle {
+                                width: parent.height - 8 * settingsView.u
+                                height: width
+                                radius: width / 2
+                                y: 4 * settingsView.u
+                                x: row.switchState === 1 ? parent.width - width - 4 * settingsView.u : 4 * settingsView.u
+                                color: "#ffffff"
+                                Behavior on x { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+                            }
+                        }
+
+                        // A volume: how full, and the number.
+                        Rectangle {
+                            visible: modelData.kind === "volume"
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 260 * settingsView.u
+                            height: 10 * settingsView.u
+                            radius: height / 2
+                            color: Qt.rgba(1, 1, 1, 0.14)
+
+                            Rectangle {
+                                width: parent.width * Math.max(0, Math.min(100, modelData.index || 0)) / 100
+                                height: parent.height
+                                radius: height / 2
+                                color: HtpcController.accentColor
+                                Behavior on width { NumberAnimation { duration: 140 } }
+                            }
+                        }
+
+                        Text {
+                            visible: row.cycles && row.focused
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "‹"
+                            color: HtpcController.accentColor
+                            font.pixelSize: 34 * settingsView.u
+                            font.weight: Font.Bold
+                        }
+
+                        // Everything else: the value, as a chip.
+                        Rectangle {
+                            visible: row.switchState < 0 && modelData.value !== ""
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: Math.min(valueText.implicitWidth + 32 * settingsView.u, row.width * 0.45)
+                            height: 44 * settingsView.u
+                            radius: 12 * settingsView.u
+                            color: row.cycles ? Qt.rgba(1, 1, 1, row.focused ? 0.12 : 0.06) : "transparent"
+
+                            Text {
+                                id: valueText
+                                anchors.centerIn: parent
+                                width: parent.width - 24 * settingsView.u
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideMiddle
+                                text: modelData.value
+                                color: row.focused ? HtpcController.textColor : HtpcController.mutedColor
+                                font.pixelSize: 20 * settingsView.u
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        Text {
+                            visible: (row.cycles && row.focused) || modelData.kind === "action" && row.switchState < 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "›"
+                            color: row.cycles ? HtpcController.accentColor : HtpcController.mutedColor
+                            font.pixelSize: 34 * settingsView.u
+                            font.weight: Font.Bold
+                        }
+                    }
                 }
-                PromptHint {
-                    buttons: ["east"]
-                    text: settingsView.tr("htpc.prompt.back")
-                    size: 28
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: settingsView.applyRow(index, 1)
                 }
+            }
+        }
+    }
+
+    // Footer: what the buttons do here.
+    Rectangle {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        height: 84 * settingsView.u
+        color: Qt.rgba(0, 0, 0, 0.25)
+
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            x: 64 * settingsView.u
+            spacing: 40 * settingsView.u
+
+            PromptHint {
+                buttons: ["south"]
+                text: settingsView.tr("htpc.prompt.change")
+                size: 34 * settingsView.u
+            }
+            PromptHint {
+                buttons: ["dpad"]
+                text: settingsView.tr("htpc.prompt.change")
+                size: 34 * settingsView.u
+            }
+            PromptHint {
+                buttons: ["left_shoulder", "right_shoulder"]
+                text: settingsView.tr("htpc.prompt.category")
+                size: 34 * settingsView.u
+            }
+            PromptHint {
+                buttons: ["east"]
+                text: settingsView.tr("htpc.prompt.back")
+                size: 34 * settingsView.u
             }
         }
     }

@@ -172,7 +172,6 @@ Item {
             break
         case 7: // Action Y / Details
             if (activeTab === 0 && total > 0 && host) {
-                htpc.playSound("open")
                 host.openDetails(line(cursor))
             }
             break
@@ -476,7 +475,15 @@ Item {
     Item {
         id: library0
         anchors.fill: parent
-        visible: theme.activeTab === 0
+        // The tabs slide past each other: All leaves to the left as Favorites comes in from the
+        // right, and back. Hidden only once faded out, so the move is seen both ways.
+        opacity: theme.activeTab === 0 ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        transform: Translate {
+            x: theme.activeTab === 0 ? 0 : -120 * theme.u
+            Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        }
 
         // The logos, as the console's wheel shows them: a strip that turns with the covers.
         Item {
@@ -914,11 +921,17 @@ Item {
     }
 
     // -------------------------------------------------------------------------
-    // Tab 1: Favorites â nothing to mark them with yet, so it says how it will work
+    // Tab 1: Favorites — nothing to mark them with yet, so it says how it will work
     // -------------------------------------------------------------------------
     Item {
         anchors.fill: parent
-        visible: theme.activeTab === 1
+        opacity: theme.activeTab === 1 ? 1 : 0
+        visible: opacity > 0.01
+        Behavior on opacity { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } }
+        transform: Translate {
+            x: theme.activeTab === 1 ? 0 : 120 * theme.u
+            Behavior on x { NumberAnimation { duration: 340; easing.type: Easing.OutCubic } }
+        }
 
         Column {
             anchors.centerIn: parent
@@ -927,7 +940,7 @@ Item {
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "â"
+                text: "★"
                 color: htpc.accentColor
                 font.pixelSize: 120 * theme.u
             }
