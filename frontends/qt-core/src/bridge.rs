@@ -39,6 +39,7 @@ pub mod qobject {
         fn gl_done_current();
         fn gl_destroy();
         fn apply_icon();
+        fn use_fonts(paths: &str);
         fn gl_function(name: &str) -> usize;
     }
 

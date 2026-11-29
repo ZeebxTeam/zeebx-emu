@@ -14,6 +14,16 @@ use std::process::ExitCode;
 
 const APP_ID: &str = "zeebx-htpc";
 const MAIN_QML: &str = "qrc:/qt/qml/zeebx/htpc/qml/HtpcMain.qml";
+/// Titillium Web (SIL OFL 1.1, `assets/fonts/OFL.txt`): the interface's typeface. A display face
+/// legible from the couch, in every weight the themes ask for, the same on every system — the
+/// system's own font made the interface look like any desktop app.
+const FONTS: [&str; 5] = [
+    ":/zeebx-htpc/fonts/TitilliumWeb-Regular.ttf",
+    ":/zeebx-htpc/fonts/TitilliumWeb-Light.ttf",
+    ":/zeebx-htpc/fonts/TitilliumWeb-SemiBold.ttf",
+    ":/zeebx-htpc/fonts/TitilliumWeb-Bold.ttf",
+    ":/zeebx-htpc/fonts/TitilliumWeb-Black.ttf",
+];
 
 fn main() -> ExitCode {
     zeebx::logging::from_env();
@@ -24,7 +34,7 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         game => {
-            let code = zeebx_qt_core::launch(APP_ID, MAIN_QML, game, false);
+            let code = zeebx_qt_core::launch(APP_ID, MAIN_QML, game, false, &FONTS);
             htpc_bridge::shutdown_audio();
             code
         }

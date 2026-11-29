@@ -22,12 +22,14 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl, QVariant
 ///
 /// `app_id` sets the Wayland desktop file name; `qml_url` is the root `qrc:/...` QML file;
 /// `game` is an optional ROM path passed on the command line; `apply_palette` applies the desktop
-/// Fusion `QPalette` after loading the QML engine.
+/// Fusion `QPalette` after loading the QML engine; `fonts` are `qrc` paths of fonts to register,
+/// the first one's family becoming the application's font (none keeps the system's).
 pub fn launch(
     app_id: &str,
     qml_url: &str,
     game: Option<&str>,
     apply_palette: bool,
+    fonts: &[&str],
 ) -> ExitCode {
     // Before the `QGuiApplication`: after it, the graphics API and the format are already chosen.
     bridge::qobject::prepare_gl();
@@ -42,6 +44,9 @@ pub fn launch(
     app.as_mut().set_application_name(&QString::from("Zeebx"));
     QGuiApplication::set_desktop_file_name(&QString::from(app_id));
     bridge::qobject::apply_icon();
+    if !fonts.is_empty() {
+        bridge::qobject::use_fonts(&fonts.join(";"));
+    }
     let mut properties = cxx_qt_lib::QMap::<cxx_qt_lib::QMapPair_QString_QVariant>::default();
     let game = QString::from(game.unwrap_or_default());
     properties.insert(QString::from("initialGame"), QVariant::from(&game));

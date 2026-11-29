@@ -24,6 +24,6 @@ fn main() -> ExitCode {
             println!("zeebx-qt {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        game => zeebx_qt_core::launch(APP_ID, MAIN_QML, game, true),
+        game => zeebx_qt_core::launch(APP_ID, MAIN_QML, game, true, &[]),
     }
 }

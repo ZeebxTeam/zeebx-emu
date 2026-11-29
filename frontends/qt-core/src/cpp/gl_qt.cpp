@@ -1,6 +1,8 @@
 #include "gl_qt.h"
 
 #include <QtCore/QCoreApplication>
+#include <QtGui/QFont>
+#include <QtGui/QFontDatabase>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QIcon>
 #include <QtGui/QImage>
@@ -66,6 +68,28 @@ void apply_icon()
     }
     const QImage iconName = logo.scaled(256, 256, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     QGuiApplication::setWindowIcon(QIcon(QPixmap::fromImage(iconName)));
+}
+
+void use_fonts(rust::Str paths)
+{
+    const QString list = QString::fromUtf8(paths.data(), qsizetype(paths.size()));
+    QString family;
+    for (const QString &path : list.split(u';', Qt::SkipEmptyParts)) {
+        const int id = QFontDatabase::addApplicationFont(path);
+        if (id < 0) {
+            qWarning("font not loaded: %s", qPrintable(path));
+            continue;
+        }
+        const QStringList families = QFontDatabase::applicationFontFamilies(id);
+        if (family.isEmpty() && !families.isEmpty()) {
+            family = families.first();
+        }
+    }
+    if (!family.isEmpty()) {
+        QFont font = QGuiApplication::font();
+        font.setFamily(family);
+        QGuiApplication::setFont(font);
+    }
 }
 
 bool gl_create()

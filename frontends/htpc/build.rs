@@ -33,6 +33,8 @@ fn qt_htpc_qml() {
             .depend("QtQuick"),
     )
     .files(["src/htpc_bridge.rs"])
+    // The interface's typeface: see the `.qrc` for why it is a file of its own.
+    .qrc("assets/fonts/zeebx_htpc_fonts.qrc")
     .qt_module("Quick")
     .qt_module("Network")
     .build();

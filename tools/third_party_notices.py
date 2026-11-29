@@ -11,6 +11,7 @@ Four parts, because `cargo about` only sees crates:
 - the C++ that `dynarmic` builds along (fmt, mcl, xbyak, zydis…), read from the crate's copy in
   cargo's registry;
 - the Lucide icon font, embedded in the Qt frontend (see `tools/icons.py`);
+- the Titillium Web typeface, embedded in the HTPC frontend;
 - Qt 6, which goes inside the AppImage, the Windows installer and the Qt frontend's `.dmg`.
 
     python3 tools/third_party_notices.py          # rewrites the file
@@ -122,9 +123,22 @@ def lucide() -> str:
     )
 
 
+def titillium() -> str:
+    path = ROOT / "frontends" / "htpc" / "assets" / "fonts" / "OFL.txt"
+    text = path.read_text(encoding="utf-8").strip()
+    return (
+        "=" * 80
+        + "\nTitillium Web (SIL Open Font License 1.1)\n\n"
+        + "Used by: the HTPC frontend (zeebx-htpc), as the interface's typeface, embedded in the\n"
+        + "binary.\n"
+        + "-" * 80
+        + f"\n\n{text}\n\n"
+    )
+
+
 def generate() -> str:
     lgpl = (LICENSES / "LGPL-3.0.txt").read_text(encoding="utf-8")
-    return HEADER + crates() + dynarmic() + lucide() + QT + lgpl
+    return HEADER + crates() + dynarmic() + lucide() + titillium() + QT + lgpl
 
 
 def main() -> None:
