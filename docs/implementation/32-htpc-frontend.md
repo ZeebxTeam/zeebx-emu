@@ -117,3 +117,11 @@ four minutes decoded at once would be some 85 MB of `f32`. A thread decodes a se
 loops it; it fades out during a game and while another window has the focus, and resumes where it
 stopped. The stream is closed before `main` returns: dropped in the thread-local's destructor, it
 ran inside `ExitProcess` on Windows and `cpal`'s join of its already-ended thread panicked.
+
+## The guide button on Windows
+
+`gilrs`'s Windows backend, Windows.Gaming.Input, never reports the guide button — its `Gamepad`
+has none; Windows keeps it for the Game Bar. `Gamepads::any_active` reads it for the `Mode`
+source through `XInputGetStateEx` (ordinal 100 of `xinput1_4.dll`, what SDL and Steam use), so the
+"Guide" Quick Menu shortcut works with XInput pads. The Game Bar still opens on the same press
+unless "Open Xbox Game Bar using this button on a controller" is off in Windows' settings.

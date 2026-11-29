@@ -393,6 +393,11 @@ impl Gamepads {
     /// session, not to a port, and whoever plays on controller two fast-forwards with controller
     /// two's button.
     pub fn any_active(&self, source: &Source) -> bool {
+        // The guide button never arrives through Windows.Gaming.Input: see `xinput_guide`.
+        #[cfg(windows)]
+        if matches!(source, Source::Button { name } if name == "Mode") && xinput_guide::pressed() {
+            return true;
+        }
         let Some(gilrs) = &self.gilrs else {
             return false;
         };
@@ -553,6 +558,112 @@ fn number_duplicates(names: impl Iterator<Item = String>) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// The guide (Xbox) button on Windows.
+///
+/// **`gilrs` never reports it there.** Its default backend is Windows.Gaming.Input, whose
+/// `Gamepad` has no guide button at all: Windows keeps it for the Game Bar. The documented XInput
+/// has none either. `XInputGetStateEx` — ordinal 100 of `xinput1_4.dll`, undocumented but stable
+/// since Windows 8 and what SDL and Steam read — returns the same state with the guide as bit
+/// `0x0400`. That is the only way to offer the guide as the HTPC's Quick Menu shortcut.
+///
+/// The Game Bar still opens on the same press unless the user turns off "Open Xbox Game Bar using
+/// this button on a controller" in Windows' settings.
+#[cfg(windows)]
+mod xinput_guide {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct State {
+        packet: u32,
+        buttons: u16,
+        left_trigger: u8,
+        right_trigger: u8,
+        thumbs: [i16; 4],
+    }
+
+    type GetStateEx = unsafe extern "system" fn(u32, *mut State) -> u32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> isize;
+        fn GetProcAddress(module: isize, name: *const u8) -> isize;
+    }
+
+    const GUIDE: u16 = 0x0400;
+    const SUCCESS: u32 = 0;
+    /// How long a slot with nothing on it is left alone. **Asking an empty XInput slot is slow**
+    /// — it is a device query, not a memory read — and this runs every frame.
+    const EMPTY_RETRY_MS: u64 = 2000;
+
+    fn function() -> Option<GetStateEx> {
+        static FUNCTION: OnceLock<Option<GetStateEx>> = OnceLock::new();
+        *FUNCTION.get_or_init(|| {
+            for dll in ["xinput1_4.dll", "xinput1_3.dll"] {
+                let wide: Vec<u16> = dll.encode_utf16().chain([0]).collect();
+                // SAFETY: a NUL-terminated wide string; a failed load returns 0.
+                let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+                if module == 0 {
+                    continue;
+                }
+                // SAFETY: an ordinal is passed as a pointer whose value is the ordinal
+                // (`MAKEINTRESOURCEA`); 0 when the DLL does not export it.
+                let address = unsafe { GetProcAddress(module, 100 as *const u8) };
+                if address != 0 {
+                    // SAFETY: ordinal 100 of these DLLs is `XInputGetStateEx`, with this
+                    // signature, on every Windows that ships them.
+                    return Some(unsafe { std::mem::transmute::<isize, GetStateEx>(address) });
+                }
+            }
+            None
+        })
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    }
+
+    /// Whether the guide button is down on any XInput controller.
+    pub fn pressed() -> bool {
+        static RETRY_AT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+        let Some(get_state) = function() else {
+            return false;
+        };
+        let now = now_ms();
+        let mut pressed = false;
+        for (slot, retry_at) in RETRY_AT.iter().enumerate() {
+            if retry_at.load(Ordering::Relaxed) > now {
+                continue;
+            }
+            let mut state = State::default();
+            // SAFETY: `state` is a valid `XINPUT_STATE` for the call to fill.
+            if unsafe { get_state(slot as u32, &mut state) } == SUCCESS {
+                pressed |= state.buttons & GUIDE != 0;
+            } else {
+                retry_at.store(now + EMPTY_RETRY_MS, Ordering::Relaxed);
+            }
+        }
+        pressed
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_struct_is_xinput_state() {
+            // `XINPUT_STATE`: a DWORD and the 12-byte `XINPUT_GAMEPAD`.
+            assert_eq!(std::mem::size_of::<super::State>(), 16);
+        }
+
+        #[test]
+        fn asking_never_fails() {
+            // Without a controller (or with one), it answers and does not crash.
+            let _ = super::pressed();
+        }
+    }
 }
 
 #[cfg(test)]
