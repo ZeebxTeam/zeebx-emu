@@ -13433,6 +13433,35 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ================================================================================
+Kenney "Interface Sounds" (Creative Commons Zero, CC0)
+
+Used by: the HTPC frontend (zeebx-htpc), as the interface's sounds, embedded in the
+binary. CC0 asks for nothing; the credit is ours to give.
+--------------------------------------------------------------------------------
+
+Interface Sounds (1.0)
+
+	Created/distributed by Kenney (www.kenney.nl)
+	Creation date: 11-02-2020
+
+			------------------------------
+
+	License: (Creative Commons Zero, CC0)
+	http://creativecommons.org/publicdomain/zero/1.0/
+
+	This content is free to use in personal, educational and commercial projects.
+
+	Support us by crediting Kenney or www.kenney.nl (this is not mandatory)
+
+			------------------------------
+
+	Donate:   http://support.kenney.nl
+	Patreon:  http://patreon.com/kenney/
+
+	Follow on Twitter for updates:
+	http://twitter.com/KenneyNL
+
+================================================================================
 Qt 6 (LGPL-3.0-only)
 
 Used by: the Qt frontend (zeebx-qt). The AppImage, the Windows installer and the macOS .dmg ship

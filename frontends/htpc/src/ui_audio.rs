@@ -5,9 +5,9 @@
 //! open, and the emulator's stream only exists while one runs. Two streams on one device is what
 //! every desktop mixer (WASAPI shared mode, PulseAudio/PipeWire, CoreAudio) is made for.
 //!
-//! The cues are **synthesized** when the stream opens — a few short tones each, so Zeebx ships
-//! no sound files for them — and a theme may replace any of them with a WAV of its own: the
-//! built-in Z-Wheel HD uses the Z-Wheel's own sounds when the user has its package.
+//! The cues are Kenney's "Interface Sounds" (CC0, `assets/sounds/License.txt`), decoded when the
+//! stream opens; the pop of the panels is synthesized, a few short tones. A theme may replace any
+//! cue with a file of its own (WAV, OGG or MP3).
 //!
 //! The music is **streamed**: the track is about four minutes, which decoded at once would be
 //! some 85 MB of `f32`. A thread decodes it a second ahead into the mixer's queue and loops it.
@@ -23,6 +23,51 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 /// The background music: "Lofi hip hop beat", royalty-free and free to use.
 const MUSIC: &[u8] = include_bytes!("../assets/music/lofi-hip-hop-beat.mp3");
+
+/// Kenney's files come normalized to a peak of 0.9; the synthesized cues peak near 0.2. This
+/// brings the files to about the same loudness, before the volume setting.
+const FILE_GAIN: f32 = 0.35;
+
+/// The file each cue plays, from Kenney's "Interface Sounds" (CC0). Chosen by name and length:
+/// the ones that repeat while a direction is held (`move`, `navigate`) are under a tenth of a
+/// second, so a held stick never piles them up. `None`: synthesized.
+fn builtin(cue: Cue) -> Option<&'static [u8]> {
+    Some(match cue {
+        Cue::Move => include_bytes!("../assets/sounds/tick_001.ogg"),
+        Cue::Navigate => include_bytes!("../assets/sounds/select_007.ogg"),
+        Cue::Tab => include_bytes!("../assets/sounds/glass_002.ogg"),
+        Cue::Confirm => include_bytes!("../assets/sounds/confirmation_001.ogg"),
+        Cue::Back => include_bytes!("../assets/sounds/back_002.ogg"),
+        Cue::Launch => include_bytes!("../assets/sounds/maximize_006.ogg"),
+        Cue::Open => include_bytes!("../assets/sounds/open_001.ogg"),
+        Cue::Toggle => include_bytes!("../assets/sounds/toggle_002.ogg"),
+        Cue::Error => include_bytes!("../assets/sounds/error_008.ogg"),
+        Cue::Pop => return None,
+    })
+}
+
+/// A sound file — WAV, or OGG/MP3 through the decoder the games' music uses — as stereo at
+/// `rate`, scaled by `gain`.
+fn decode_file(bytes: &[u8], rate: u32, gain: f32) -> Result<Vec<f32>, String> {
+    let sound = match zeebx::audio::wav::parse(bytes) {
+        Ok(sound) => sound,
+        Err(_) => zeebx::audio::mp3::decode_detailed(bytes)?,
+    };
+    let mut data = sound_to_stereo(&sound, rate);
+    for sample in &mut data {
+        *sample *= gain;
+    }
+    Ok(data)
+}
+
+/// A cue's built-in sound: its file, or the synthesized one when it has none (or the file does
+/// not decode, which the tests rule out).
+fn built_in_sound(cue: Cue, rate: u32) -> Arc<[f32]> {
+    builtin(cue)
+        .and_then(|bytes| decode_file(bytes, rate, FILE_GAIN).ok())
+        .unwrap_or_else(|| stereo(&synthesize(cue, rate)))
+        .into()
+}
 
 /// How long the music takes to fade in or out.
 const MUSIC_FADE_SECONDS: f32 = 0.8;
@@ -97,9 +142,9 @@ struct Voice {
 }
 
 struct Mixer {
-    /// The cues as they play: synthesized, or a theme's file.
+    /// The cues as they play: the built-in ones, or a theme's file.
     cues: Vec<Arc<[f32]>>,
-    /// The synthesized ones, to go back to when a theme's file is dropped.
+    /// The built-in ones, to go back to when a theme's file is dropped.
     synthesized: Vec<Arc<[f32]>>,
     voices: Vec<Voice>,
     effects_gain: f32,
@@ -170,10 +215,8 @@ impl UiAudio {
         let config: cpal::StreamConfig = supported.into();
         let rate = config.sample_rate.0;
         let channels = config.channels as usize;
-        let synthesized: Vec<Arc<[f32]>> = Cue::ALL
-            .iter()
-            .map(|&cue| Arc::from(stereo(&synthesize(cue, rate))))
-            .collect();
+        let synthesized: Vec<Arc<[f32]>> =
+            Cue::ALL.iter().map(|&cue| built_in_sound(cue, rate)).collect();
         let mixer = Arc::new(Mutex::new(Mixer {
             cues: synthesized.clone(),
             synthesized,
@@ -268,13 +311,13 @@ impl UiAudio {
         mixer.voices.push(Voice { cue: index, data, position: 0 });
     }
 
-    /// Replaces `cue` with the sound in `file` (a WAV); `None` goes back to the synthesized one.
+    /// Replaces `cue` with the sound in `file` (WAV, OGG or MP3), as loud as the file is;
+    /// `None` goes back to the built-in one.
     pub fn replace(&self, cue: Cue, file: Option<&Path>) -> Result<(), String> {
         let data = match file {
             Some(path) => {
                 let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-                let sound = zeebx::audio::wav::parse(&bytes).map_err(|e| format!("{}: {e:?}", path.display()))?;
-                Some(sound_to_stereo(&sound, self.rate))
+                Some(decode_file(&bytes, self.rate, 1.0).map_err(|e| format!("{}: {e}", path.display()))?)
             }
             None => None,
         };
@@ -610,6 +653,25 @@ mod tests {
         assert_eq!(local_path("file://server/share/a.wav"), Some(PathBuf::from("//server/share/a.wav")));
         assert_eq!(local_path("/plain/path.wav"), Some(PathBuf::from("/plain/path.wav")));
         assert_eq!(local_path(""), None);
+    }
+
+    #[test]
+    fn every_built_in_file_decodes_short_and_at_the_synthesized_level() {
+        for cue in Cue::ALL {
+            let Some(bytes) = builtin(cue) else {
+                continue;
+            };
+            let sound = decode_file(bytes, 48_000, FILE_GAIN).unwrap_or_else(|e| panic!("{cue:?}: {e}"));
+            let seconds = sound.len() as f32 / 2.0 / 48_000.0;
+            assert!(seconds > 0.02 && seconds < 0.5, "{cue:?} lasts {seconds}s");
+            let peak = sound.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+            assert!(peak > 0.1 && peak < 0.45, "{cue:?} peaks at {peak}");
+        }
+        // The cues a held direction repeats stay under a tenth of a second.
+        for cue in [Cue::Move, Cue::Navigate] {
+            let sound = decode_file(builtin(cue).unwrap(), 48_000, FILE_GAIN).unwrap();
+            assert!((sound.len() as f32 / 2.0 / 48_000.0) < 0.1, "{cue:?}");
+        }
     }
 
     #[test]

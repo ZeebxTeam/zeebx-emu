@@ -107,10 +107,10 @@ the HTPC shows the Deck's buttons, anywhere else the Xbox layout.
 ## Interface sounds and music
 
 `frontends/htpc/src/ui_audio.rs` opens a `cpal` stream of its own: the library makes sounds with no
-game open, when the emulator's stream does not exist. The cues are synthesized when it opens — a
-few sine partials each, so no sound files ship for them — and a theme may replace any with a WAV;
-Z-Wheel HD uses the Z-Wheel's own (`sounds_roll2_v2.wav`, `sounds_keyboard2.wav`,
-`sounds_transitioning.wav`, `sounds_alert.wav`) when the user has its package.
+game open, when the emulator's stream does not exist. The cues are Kenney's "Interface Sounds"
+(CC0, `frontends/htpc/assets/sounds/`), decoded when it opens with the decoder the games' music
+uses, and brought to one loudness; the panels' pop is synthesized. A theme may replace any cue
+with a WAV, OGG or MP3 of its own. The Z-Wheel's own sounds are not used: they are TecToy's.
 
 The background music (`frontends/htpc/assets/music/`, royalty-free) is embedded and **streamed**:
 four minutes decoded at once would be some 85 MB of `f32`. A thread decodes a second ahead and
