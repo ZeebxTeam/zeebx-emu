@@ -23,7 +23,7 @@ Item {
     property var htpc: HtpcController
     property var host: null
 
-    // 0 = All games, 1 = Z-Wheel shortcut view
+    // 0 = All games, 1 = Favorites (not marked yet: a placeholder for now)
     property int activeTab: 0
     property int cursor: 0
     property real position: 0
@@ -126,7 +126,7 @@ Item {
     function launch() {
         if (launching || !host)
             return
-        if (activeTab === 0 && total === 0) {
+        if (activeTab !== 0 || total === 0) {
             htpc.playSound("error")
             return
         }
@@ -139,10 +139,7 @@ Item {
         id: launchDelay
         interval: 420
         onTriggered: {
-            if (theme.activeTab === 1)
-                theme.host.launchZWheel()
-            else
-                theme.host.launchGame(theme.line(theme.cursor))
+            theme.host.launchGame(theme.line(theme.cursor))
             // A game that did not open leaves the library on screen: bring it back.
             if (theme.visible)
                 theme.launching = false
@@ -150,10 +147,6 @@ Item {
     }
 
     function switchTab() {
-        if (!(library && library.hasZWheel())) {
-            htpc.playSound("error")
-            return
-        }
         activeTab = activeTab === 0 ? 1 : 0
         htpc.playSound("tab")
     }
@@ -186,12 +179,6 @@ Item {
         case 8: // L1 / TabPrev
         case 9: // R1 / TabNext
             switchTab()
-            break
-        case 11: // Select -> quick launch Z-Wheel if installed
-            if (library && library.hasZWheel() && host) {
-                activeTab = 1
-                launch()
-            }
             break
         }
     }
@@ -363,7 +350,6 @@ Item {
         // Tabs, with the bumpers that switch them and a bar that slides to the chosen one.
         Row {
             id: tabs
-            visible: !!(theme.library && theme.library.hasZWheel())
             anchors.left: brand.right
             anchors.leftMargin: 64 * theme.u
             anchors.verticalCenter: parent.verticalCenter
@@ -378,7 +364,7 @@ Item {
 
             Repeater {
                 id: tabRepeater
-                model: [theme.tr("htpc.tab.all"), theme.tr("htpc.tab.zwheel")]
+                model: [theme.tr("htpc.tab.all"), theme.tr("htpc.tab.favorites")]
 
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
@@ -404,7 +390,6 @@ Item {
         }
 
         Rectangle {
-            visible: tabs.visible
             readonly property Item target: tabRepeater.count > theme.activeTab ? tabRepeater.itemAt(theme.activeTab) : null
             x: target ? tabs.x + target.x : 0
             width: target ? target.width : 0
@@ -920,7 +905,7 @@ Item {
             }
             PromptHint {
                 anchors.horizontalCenter: parent.horizontalCenter
-                buttons: ["start"]
+                buttons: ["select"]
                 text: theme.tr("htpc.prompt.settings")
                 size: 34 * theme.u
                 onClicked: if (theme.host) theme.host.openSettings()
@@ -929,7 +914,7 @@ Item {
     }
 
     // -------------------------------------------------------------------------
-    // Tab 1: the Z-Wheel itself (when installed)
+    // Tab 1: Favorites â nothing to mark them with yet, so it says how it will work
     // -------------------------------------------------------------------------
     Item {
         anchors.fill: parent
@@ -937,48 +922,23 @@ Item {
 
         Column {
             anchors.centerIn: parent
-            spacing: 26 * theme.u
-
-            Image {
-                anchors.horizontalCenter: parent.horizontalCenter
-                source: "qrc:/zeebx/zeebx.png"
-                width: 180 * theme.u
-                height: width
-                fillMode: Image.PreserveAspectFit
-                smooth: true
-                mipmap: true
-                scale: theme.launching ? 1.25 : 1
-                Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
-            }
+            spacing: 22 * theme.u
+            width: Math.min(parent.width - 160 * theme.u, 900 * theme.u)
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
-                text: "Z-Wheel"
-                color: htpc.textColor
-                font.pixelSize: 64 * theme.u
-                font.weight: Font.Bold
-            }
-
-            Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: zwPlay.implicitWidth + 56 * theme.u
-                height: 68 * theme.u
-                radius: height / 2
+                text: "â"
                 color: htpc.accentColor
-
-                PromptHint {
-                    id: zwPlay
-                    anchors.centerIn: parent
-                    buttons: ["south"]
-                    text: theme.tr("htpc.prompt.play")
-                    color: htpc.accentTextColor
-                    strong: true
-                    size: 34 * theme.u
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: theme.launch()
-                }
+                font.pixelSize: 120 * theme.u
+            }
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: theme.tr("htpc.favorites.empty")
+                color: htpc.textColor
+                font.pixelSize: 34 * theme.u
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
             }
         }
     }
@@ -997,6 +957,7 @@ Item {
             spacing: 40 * theme.u
 
             PromptHint {
+                visible: theme.activeTab === 0 && theme.total > 0
                 buttons: ["south"]
                 text: theme.tr("htpc.prompt.play")
                 strong: true
@@ -1011,17 +972,16 @@ Item {
                 onClicked: theme.handleCommand(7)
             }
             PromptHint {
-                buttons: ["start"]
+                buttons: ["select"]
                 text: theme.tr("htpc.prompt.settings")
                 size: 36 * theme.u
                 onClicked: if (theme.host) theme.host.openSettings()
             }
             PromptHint {
-                visible: !!(theme.library && theme.library.hasZWheel())
-                buttons: ["select"]
-                text: theme.tr("htpc.prompt.zwheel")
+                buttons: ["start"]
+                text: theme.tr("htpc.prompt.controller")
                 size: 36 * theme.u
-                onClicked: theme.handleCommand(11)
+                onClicked: if (theme.host) theme.host.openControllerPanel()
             }
         }
 

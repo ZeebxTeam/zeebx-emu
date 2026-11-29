@@ -31,6 +31,7 @@ ApplicationWindow {
     property bool detailsOpen: false
     property bool folderPickerOpen: false
     property bool onboardingOpen: false
+    property bool controllerPanelOpen: false
     property var selectedDetails: ({})
     property int selectedLine: -1
 
@@ -117,13 +118,45 @@ ApplicationWindow {
         }
     }
 
-    function openSettings() {
+    // `category` opens on that settings category (4 = controllers); none opens on the first.
+    function openSettings(category) {
         HtpcController.playSound("open")
         settingsOpen = true
         detailsOpen = false
         onboardingOpen = false
+        controllerPanelOpen = false
         HtpcController.muteNavigation()
         settingsOverlay.reset()
+        if (category !== undefined)
+            settingsOverlay.categoryIndex = category
+    }
+
+    // Start: the pad that pressed it becomes player 1's; pressed again on player 1's pad (or on
+    // the keyboard), it opens the controller panel. A pad chosen once and then disconnected left
+    // player 1 with nothing — this is the way out, from any pad in hand.
+    function startPressed() {
+        const claimed = HtpcController.claimPrimary()
+        if (claimed === 1) {
+            HtpcController.playSound("confirm")
+            showToast(tr("htpc.pad.primary_set").replace("{name}", HtpcController.controllerName), false)
+        } else {
+            openControllerPanel()
+        }
+    }
+
+    function openControllerPanel() {
+        HtpcController.playSound("open")
+        controllerPanel.reset()
+        controllerPanelOpen = true
+        HtpcController.muteNavigation()
+    }
+
+    function closeControllerPanel() {
+        if (!controllerPanelOpen)
+            return
+        HtpcController.playSound("back")
+        controllerPanelOpen = false
+        HtpcController.muteNavigation()
     }
 
     function closeSettings() {
@@ -202,15 +235,26 @@ ApplicationWindow {
             detailsOverlay.handleCommand(code)
             return
         }
+        if (controllerPanelOpen) {
+            controllerPanel.handleCommand(code)
+            return
+        }
         if (onboardingOpen) {
             if (code === 4)
                 openFolderPicker()
             else if (code === 10)
+                startPressed()
+            else if (code === 11)
                 openSettings()
             return
         }
-        // Global shortcuts from the library showcase
+        // Global shortcuts from the library showcase: Start is the controller, Select the
+        // settings. Themes never see either.
         if (code === 10) {
+            startPressed()
+            return
+        }
+        if (code === 11) {
             openSettings()
             return
         }
@@ -662,7 +706,7 @@ ApplicationWindow {
                             PromptHint {
                                 id: openSetLbl
                                 anchors.centerIn: parent
-                                buttons: ["start"]
+                                buttons: ["select"]
                                 text: root.tr("htpc.prompt.settings")
                                 size: 28
                             }
@@ -707,6 +751,15 @@ ApplicationWindow {
             z: 55
             details: root.selectedDetails
             line: root.selectedLine
+            host: root
+        }
+
+        ControllerPanel {
+            id: controllerPanel
+            anchors.fill: parent
+            anchors.margins: root.safeMargin()
+            visible: root.controllerPanelOpen && !root.playing && !root.settingsOpen
+            z: 45
             host: root
         }
 

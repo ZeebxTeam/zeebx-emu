@@ -27,6 +27,7 @@ fn qt_htpc_qml() {
                 "qml/GameDetails.qml",
                 "qml/ButtonGlyph.qml",
                 "qml/PromptHint.qml",
+                "qml/ControllerPanel.qml",
                 "qml/themes/zwheel-hd/Main.qml",
             ])
             .depend("QtQuick"),

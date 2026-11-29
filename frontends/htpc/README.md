@@ -26,8 +26,8 @@ Any standard controller (Xbox, PlayStation, Nintendo, Steam Input) navigates the
 - **West (`X` / `□`):** Load State / Choose Folder
 - **North (`Y` / `△`):** Game Details
 - **L1 / R1 (`LB` / `RB`):** Switch Tabs / Settings Categories
-- **Start (`Menu` / `Options`):** Open HTPC Settings
-- **Select (`View` / `Share`):** Launch Z-Wheel (when installed)
+- **Start (`Menu` / `Options`):** Make this controller player 1's; on player 1's controller, open the controller panel (also works in the Quick Menu, to recover a game whose controller was disconnected)
+- **Select (`View` / `Share`):** Open HTPC Settings
 - **Quick Menu in-game:** `L3 + R3` by default (configurable in *Settings → Controllers & HTPC* to `Start + Select` or `Guide / Home`, avoiding collisions with the Zeebo's `HOME` button)
 
 ## Community HTPC Themes (`htpc-themes/`)
@@ -80,7 +80,7 @@ Every theme is loaded inside the host shell (`HtpcMain.qml`) and receives:
 - `htpc.playSound(cue)`: an interface sound — `move`, `navigate`, `tab`, `confirm`, `back`, `launch`, `open`, `toggle`, `error`. Built-in sounds are synthesized; `htpc.setSound(cue, url)` replaces one with a WAV of the theme's (`Qt.resolvedUrl("move.wav")`), and the host restores the built-in ones when the theme changes. The background music plays in the library on its own.
 - `property var htpc`: the `HtpcController` singleton exposing resolved per-theme colors (`bgColor`, `bgAltColor`, `surfaceColor`, `surfaceSolidColor`, `borderColor`, `textColor`, `mutedColor`, `accentColor`, `accentTextColor`, `accentSoftColor`, `accentGlowColor`, `reelBgColor`, `warningColor`, `errorColor`, `darkTheme`), controller prompts (`promptOk`, `promptBack`, `promptX`, `promptY`, `promptL1`, `promptR1`, `promptStart`, `promptSelect`, `promptQuick`), and `controllerStatus`
 - `property var host`: shell actions (`launchGame(line)`, `launchZWheel()`, `openDetails(line)`, `openSettings()`, `showToast(msg, isError)`)
-- `function handleCommand(code)`: receives unified gamepad/keyboard navigation codes (`0` Up, `1` Down, `2` Left, `3` Right, `4` Confirm, `5` Back, `6` ActionX, `7` ActionY, `8` TabPrev, `9` TabNext, `10` Start, `11` Select)
+- `function handleCommand(code)`: receives unified gamepad/keyboard navigation codes (`0` Up, `1` Down, `2` Left, `3` Right, `4` Confirm, `5` Back, `6` ActionX, `7` ActionY, `8` TabPrev, `9` TabNext). Start and Select belong to the shell and never reach a theme: **Start** makes the pad that pressed it player 1's — or, on player 1's pad, opens the controller panel —, **Select** opens the settings
 
 ### Z-Wheel Assets in Themes
 

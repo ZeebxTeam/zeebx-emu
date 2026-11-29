@@ -52,13 +52,35 @@ Rectangle {
         return list[i]
     }
 
+    // A player's controller, chosen among the connected ones. The first choice is "the first
+    // connected" for player 1 and "none" for player 2; a chosen pad that is not connected shows
+    // as such, so the user sees why the game gets nothing.
+    function padRow(port) {
+        const names = HtpcController.padNames()
+        const current = HtpcController.playerPad(port)
+        const first = port === 0 ? tr("htpc.settings.pad_auto") : tr("htpc.settings.pad_none")
+        let value = first
+        if (current === -1)
+            value = tr("htpc.pad.disconnected")
+        else if (current >= 0)
+            value = names[current]
+        return {
+            id: "htpc.pad",
+            port: port,
+            label: tr(port === 0 ? "htpc.settings.p1_pad" : "htpc.settings.p2_pad"),
+            value: value,
+            kind: "cycle",
+            count: names.length + 1,
+            index: current < 0 ? 0 : current + 1,
+        }
+    }
+
     function rowsForCategory(catIdx) {
         if (catIdx === 0) {
             // Appearance & HTPC Themes (with per-theme color palette and accent!)
             const tNames = HtpcController.themeNames()
             const pLabels = HtpcController.paletteLabels()
             const aLabels = HtpcController.accentLabels()
-            const prLabels = HtpcController.promptLabels()
             return [
                 {
                     id: "htpc.theme",
@@ -83,14 +105,6 @@ Rectangle {
                     kind: "cycle",
                     count: aLabels.length,
                     index: HtpcController.currentAccentIndex(),
-                },
-                {
-                    id: "htpc.prompts",
-                    label: tr("htpc.settings.prompts"),
-                    value: safeLabel(prLabels, HtpcController.currentPromptIndex()),
-                    kind: "cycle",
-                    count: prLabels.length,
-                    index: HtpcController.currentPromptIndex(),
                 },
                 {
                     id: "htpc.overscan",
@@ -240,9 +254,20 @@ Rectangle {
             ]
         }
         if (catIdx === 4) {
-            // Controllers & HTPC
+            // Controllers: who plays, how the console sees it, and how the prompts look.
             const qLabels = HtpcController.quickComboLabels()
+            const prLabels = HtpcController.promptLabels()
             return [
+                padRow(0),
+                padRow(1),
+                {
+                    id: "htpc.prompts",
+                    label: tr("htpc.settings.prompts"),
+                    value: safeLabel(prLabels, HtpcController.currentPromptIndex()),
+                    kind: "cycle",
+                    count: prLabels.length,
+                    index: HtpcController.currentPromptIndex(),
+                },
                 {
                     id: "htpc.quick_combo",
                     label: tr("htpc.settings.quick_combo"),
@@ -296,7 +321,10 @@ Rectangle {
         if (row.id !== "library.roms_dir" && row.id !== "htpc.quit")
             HtpcController.playSound("toggle")
 
-        if (row.id === "htpc.ui_sounds") {
+        if (row.id === "htpc.pad") {
+            const next = (row.index + step + row.count) % row.count
+            HtpcController.setPlayerPad(row.port, next - 1)
+        } else if (row.id === "htpc.ui_sounds") {
             HtpcController.toggleUiSounds()
         } else if (row.id === "htpc.ui_sound_volume") {
             HtpcController.setUiSoundVolume(Math.max(0, Math.min(100, row.index + step * 10)))

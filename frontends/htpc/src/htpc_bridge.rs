@@ -257,6 +257,46 @@ pub mod qobject {
         #[cxx_name = "snapshotScript"]
         fn snapshot_script(self: &HtpcController) -> QList_i32;
 
+        /// Start pressed: the pad that pressed it becomes player 1's. 1 when it just did, 0 when
+        /// it already was (the shell then opens the controller panel), -1 when no pad pressed
+        /// it (the keyboard).
+        #[qinvokable]
+        #[cxx_name = "claimPrimary"]
+        fn claim_primary(self: Pin<&mut HtpcController>) -> i32;
+
+        /// The connected controllers' names, as a port stores them.
+        #[qinvokable]
+        #[cxx_name = "padNames"]
+        fn pad_names(self: &HtpcController) -> QStringList;
+
+        /// Each connected controller's family, readable ("Xbox 360"), in `padNames` order.
+        #[qinvokable]
+        #[cxx_name = "padKinds"]
+        fn pad_kinds(self: &HtpcController) -> QStringList;
+
+        /// Each connected controller's glyph family (`xbox_360`…), for `ButtonGlyph`s of its own.
+        #[qinvokable]
+        #[cxx_name = "padGlyphFamilies"]
+        fn pad_glyph_families(self: &HtpcController) -> QStringList;
+
+        /// The `padNames` index of the controller of `port` (0 = player 1): -2 when the port
+        /// follows the first connected one (player 1) or is off (player 2), -1 when its
+        /// controller is not connected.
+        #[qinvokable]
+        #[cxx_name = "playerPad"]
+        fn player_pad(self: &HtpcController, port: i32) -> i32;
+
+        /// Gives `port` the controller at `index` of `padNames`; a negative `index` puts player 1
+        /// back on the first connected controller and turns player 2 off.
+        #[qinvokable]
+        #[cxx_name = "setPlayerPad"]
+        fn set_player_pad(self: Pin<&mut HtpcController>, port: i32, index: i32);
+
+        /// Player 1's controller, in a line: "Xbox 360 · 2dc8:310b".
+        #[qinvokable]
+        #[cxx_name = "primaryPadInfo"]
+        fn primary_pad_info(self: &HtpcController) -> QString;
+
         /// Plays an interface sound: `move`, `navigate`, `tab`, `confirm`, `back`, `launch`,
         /// `open`, `toggle` or `error`. Silent when the sounds are off.
         #[qinvokable]
@@ -517,9 +557,17 @@ struct PadState {
 fn pad_state(core: &mut emu_core::Core) -> PadState {
     core.host_input.gamepads.poll();
     let pad = core.host_input.gamepads.last_used();
-    let status = match pad {
-        None => core.catalog.get("htpc.status.no_pad").to_string(),
-        Some(_) => {
+    // The pill shows player 1's controller: the one the game will read.
+    let pads = core.host_input.gamepads.pads();
+    let primary = match core.settings.controls.player(0).and_then(|p| p.device.clone()) {
+        Some(name) => pads.iter().find(|(n, _)| *n == name).cloned(),
+        None => pads.first().cloned(),
+    };
+    let status = match (&pad, &primary) {
+        (None, _) => core.catalog.get("htpc.status.no_pad").to_string(),
+        // Player 1's controller is gone: the game would get nothing from it.
+        (Some(_), None) => core.catalog.get("htpc.status.p1_missing").to_string(),
+        (Some(_), Some(_)) => {
             let dev = match core.port0_device() {
                 Device::Boomerang => "Boomerang",
                 Device::Controller => "Dragon",
@@ -539,7 +587,7 @@ fn pad_state(core: &mut emu_core::Core) -> PadState {
     };
     PadState {
         status,
-        name: pad.map(|pad| pad.name).unwrap_or_default(),
+        name: primary.map(|(name, _)| name).unwrap_or_default(),
         family: family.to_string(),
     }
 }
@@ -1168,6 +1216,123 @@ impl qobject::HtpcController {
             .filter_map(|code| code.trim().parse().ok())
             .collect();
         QList::from(codes)
+    }
+
+    pub fn claim_primary(mut self: Pin<&mut Self>) -> i32 {
+        let claimed = emu_core::with(|core| {
+            core.host_input.gamepads.poll();
+            let Some(name) = core.host_input.gamepads.last_used_name() else {
+                return -1;
+            };
+            let names = core.host_input.gamepads.names();
+            let player = core.settings.controls.player(0);
+            let current = player.and_then(|p| p.device.clone());
+            // With no controller chosen, player 1 has the first connected one.
+            let already = player.is_some_and(|p| p.enabled)
+                && match &current {
+                    Some(current) => *current == name,
+                    None => names.first() == Some(&name),
+                };
+            if already {
+                return 0;
+            }
+            let player = core.settings.controls.player_mut(0);
+            player.enabled = true;
+            player.device = Some(name);
+            core.save_settings_file();
+            core.ports_changed();
+            1
+        });
+        if claimed == 1 {
+            self.as_mut().apply_snapshot();
+        }
+        claimed
+    }
+
+    pub fn pad_names(&self) -> QStringList {
+        let pads = emu_core::with(|core| core.host_input.gamepads.pads());
+        let mut list = QStringList::default();
+        for (name, _) in pads {
+            list.append(QString::from(&name));
+        }
+        list
+    }
+
+    pub fn pad_kinds(&self) -> QStringList {
+        let pads = emu_core::with(|core| core.host_input.gamepads.pads());
+        let mut list = QStringList::default();
+        for (_, info) in pads {
+            list.append(QString::from(detect_family(&info).display_name()));
+        }
+        list
+    }
+
+    pub fn pad_glyph_families(&self) -> QStringList {
+        let pads = emu_core::with(|core| core.host_input.gamepads.pads());
+        let mut list = QStringList::default();
+        for (_, info) in pads {
+            list.append(QString::from(detect_family(&info).id()));
+        }
+        list
+    }
+
+    pub fn player_pad(&self, port: i32) -> i32 {
+        let Ok(port) = usize::try_from(port) else {
+            return -2;
+        };
+        emu_core::with(|core| {
+            let player = core.settings.controls.player(port);
+            match player.filter(|p| p.enabled).and_then(|p| p.device.clone()) {
+                None => -2,
+                Some(name) => core
+                    .host_input
+                    .gamepads
+                    .names()
+                    .iter()
+                    .position(|n| *n == name)
+                    .map_or(-1, |i| i as i32),
+            }
+        })
+    }
+
+    pub fn set_player_pad(mut self: Pin<&mut Self>, port: i32, index: i32) {
+        let Ok(port) = usize::try_from(port) else {
+            return;
+        };
+        emu_core::with(|core| {
+            let name = usize::try_from(index)
+                .ok()
+                .and_then(|i| core.host_input.gamepads.names().into_iter().nth(i));
+            let player = core.settings.controls.player_mut(port);
+            // Player 1 always plays: without a controller of its own it takes the first one.
+            player.enabled = port == 0 || name.is_some();
+            player.device = name;
+            core.save_settings_file();
+            core.ports_changed();
+        });
+        self.as_mut().apply_snapshot();
+    }
+
+    pub fn primary_pad_info(&self) -> QString {
+        let text = emu_core::with(|core| {
+            let pads = core.host_input.gamepads.pads();
+            let wanted = core.settings.controls.player(0).and_then(|p| p.device.clone());
+            let pad = match wanted {
+                Some(name) => pads.into_iter().find(|(n, _)| *n == name),
+                None => pads.into_iter().next(),
+            };
+            pad.map(|(_, info)| {
+                let hex = |id: Option<u16>| id.map_or("----".to_string(), |id| format!("{id:04x}"));
+                format!(
+                    "{} · {}:{}",
+                    detect_family(&info).display_name(),
+                    hex(info.vendor),
+                    hex(info.product)
+                )
+            })
+            .unwrap_or_default()
+        });
+        QString::from(&text)
     }
 
     pub fn play_sound(&self, name: &QString) {

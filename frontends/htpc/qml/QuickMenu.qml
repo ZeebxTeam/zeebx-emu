@@ -112,6 +112,15 @@ Item {
     }
 
     function handleCommand(code) {
+        // Start hands player 1 to the pad that pressed it: the way back into a game whose pad
+        // was disconnected, since the Quick Menu answers any pad.
+        if (code === 10) {
+            if (HtpcController.claimPrimary() === 1) {
+                HtpcController.playSound("confirm")
+                host.showToast(tr("htpc.pad.primary_set").replace("{name}", HtpcController.controllerName), false)
+            }
+            return
+        }
         if (subview === "main") {
             const count = mainItems().length
             if (code === 0) {

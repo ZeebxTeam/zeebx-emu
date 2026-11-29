@@ -347,6 +347,36 @@ impl Gamepads {
         })
     }
 
+    /// The connected controllers: each one's name as [`Self::names`] gives it — what a port's
+    /// `device` stores — and what it is.
+    pub fn pads(&self) -> Vec<(String, PadInfo)> {
+        let Some(gilrs) = &self.gilrs else {
+            return Vec::new();
+        };
+        self.names()
+            .into_iter()
+            .zip(gilrs.gamepads())
+            .map(|(name, (_, pad))| {
+                let info = PadInfo {
+                    name: pad.name().to_string(),
+                    os_name: pad.os_name().to_string(),
+                    vendor: pad.vendor_id(),
+                    product: pad.product_id(),
+                };
+                (name, info)
+            })
+            .collect()
+    }
+
+    /// The [`Self::names`] name of the controller that sent the last button press or stick push:
+    /// the one to give a port when its player presses "this one is mine".
+    pub fn last_used_name(&self) -> Option<String> {
+        let gilrs = self.gilrs.as_ref()?;
+        let id = self.last_input?;
+        let index = gilrs.gamepads().position(|(other, _)| other == id)?;
+        self.names().into_iter().nth(index)
+    }
+
     /// Whether the source is triggered on the player's controller.
     ///
     /// Keyboard sources do not belong here: the window is what knows about the keyboard.
@@ -619,5 +649,7 @@ mod tests {
         assert!(!pads.is_active(None, 0, &Source::button("South")));
         assert_eq!(pads.first_active(None, 0), None);
         assert!(pads.last_used().is_none());
+        assert!(pads.pads().is_empty());
+        assert_eq!(pads.last_used_name(), None);
     }
 }

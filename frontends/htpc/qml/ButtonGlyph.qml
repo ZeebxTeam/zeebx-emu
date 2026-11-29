@@ -14,13 +14,15 @@ Image {
     id: glyph
 
     property string button: "south"
+    // Another pad's buttons, for a list of pads; empty for the one in the player's hands.
+    property string family: ""
     property real size: 28
 
     readonly property int pixels: Math.max(8, Math.ceil(size * Screen.devicePixelRatio))
 
     height: size
     width: sourceSize.height > 0 ? size * sourceSize.width / sourceSize.height : size
-    source: "image://zeebx/glyph/" + HtpcController.glyphFamily + "/" + button + "/" + pixels
+    source: "image://zeebx/glyph/" + (family !== "" ? family : HtpcController.glyphFamily) + "/" + button + "/" + pixels
     fillMode: Image.PreserveAspectFit
     smooth: true
 }
