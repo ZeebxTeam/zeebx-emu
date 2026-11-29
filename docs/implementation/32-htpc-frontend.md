@@ -125,3 +125,15 @@ has none; Windows keeps it for the Game Bar. `Gamepads::any_active` reads it for
 source through `XInputGetStateEx` (ordinal 100 of `xinput1_4.dll`, what SDL and Steam use), so the
 "Guide" Quick Menu shortcut works with XInput pads. The Game Bar still opens on the same press
 unless "Open Xbox Game Bar using this button on a controller" is off in Windows' settings.
+
+## DualSense and DUALSHOCK 4 on Windows
+
+Windows.Gaming.Input, which `gilrs` reads on Windows, does not list them: with a DualSense paired
+over Bluetooth, a probe calling `RawGameController::RawGameControllers` directly returned only the
+XInput pad. Windows sees the pad as a HID game controller, and a plain process can open it and
+read its reports (Steam open or not). `src/input/sony.rs` lists the Sony HID devices every two
+seconds and reads each one in a thread of its own; `Gamepads` puts them after the `gilrs` pads,
+under the same button and axis names, so ports, bindings, capture and the HTPC see them like any
+other pad. The report layouts read are the DualSense's (USB `0x01`, Bluetooth `0x31`) and the
+DUALSHOCK 4's (USB `0x01`, Bluetooth `0x11`, and the DualSense's own Bluetooth `0x01` before
+anything switches it to the full mode). Motion, touchpad, lights and rumble are not read or sent.

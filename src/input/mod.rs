@@ -9,6 +9,8 @@ pub mod bindings;
 #[cfg(feature = "desktop")]
 pub mod gamepads;
 #[cfg(feature = "desktop")]
+pub mod sony;
+#[cfg(feature = "desktop")]
 pub mod padview;
 pub mod phone;
 pub mod sensors;

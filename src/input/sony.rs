@@ -1,0 +1,421 @@
+//! Sony controllers (DualSense, DUALSHOCK 4) read straight from HID, on Windows.
+//!
+//! **Windows.Gaming.Input does not list them.** It is what `gilrs` reads on Windows, and with a
+//! DualSense paired over Bluetooth it returned only the other (XInput) pad — measured on
+//! 2026-11-29 with a probe calling `RawGameController::RawGameControllers` directly, `gilrs` out
+//! of the way. Windows itself sees the pad, as a "HID-compliant game controller", and a plain
+//! process can open it and read its reports: the same probe read report `0x01` every few
+//! milliseconds, with Steam open. So the reports are read here, and the pads join the list
+//! `Gamepads` gives, under the button and axis names the settings file stores.
+//!
+//! On Linux the kernel's `hid-playstation` makes them ordinary evdev pads, and `gilrs` reads them;
+//! this module is only compiled into the reader on Windows. The report parsing is plain Rust and
+//! tested everywhere.
+
+use gilrs::{Axis, Button};
+
+/// Sony's USB vendor ID.
+pub const VENDOR: u16 = 0x054c;
+
+/// The pads read here: product ID, name, and whether it speaks the DualSense's report layout.
+pub const PRODUCTS: [(u16, &str, bool); 6] = [
+    (0x0ce6, "DualSense Wireless Controller", true),
+    (0x0df2, "DualSense Edge Wireless Controller", true),
+    (0x05c4, "DUALSHOCK 4 Wireless Controller", false),
+    (0x09cc, "DUALSHOCK 4 Wireless Controller", false),
+    (0x0ba0, "DUALSHOCK 4 USB Wireless Adaptor", false),
+    (0x0da7, "DUALSHOCK 4 Wireless Controller", false),
+];
+
+/// What a pad has pressed and where its sticks are.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct State {
+    buttons: u32,
+    /// Left X, left Y, right X, right Y, from -1 to 1, Y up (as `gilrs` gives them).
+    axes: [f32; 4],
+}
+
+/// The order of the bits in [`State::buttons`].
+const BUTTON_BITS: [Button; 17] = [
+    Button::South,
+    Button::East,
+    Button::West,
+    Button::North,
+    Button::LeftTrigger,
+    Button::RightTrigger,
+    Button::LeftTrigger2,
+    Button::RightTrigger2,
+    Button::Select,
+    Button::Start,
+    Button::Mode,
+    Button::LeftThumb,
+    Button::RightThumb,
+    Button::DPadUp,
+    Button::DPadDown,
+    Button::DPadLeft,
+    Button::DPadRight,
+];
+
+impl State {
+    pub fn is_pressed(&self, button: Button) -> bool {
+        BUTTON_BITS
+            .iter()
+            .position(|&b| b == button)
+            .is_some_and(|bit| self.buttons & (1 << bit) != 0)
+    }
+
+    pub fn value(&self, axis: Axis) -> f32 {
+        match axis {
+            Axis::LeftStickX => self.axes[0],
+            Axis::LeftStickY => self.axes[1],
+            Axis::RightStickX => self.axes[2],
+            Axis::RightStickY => self.axes[3],
+            _ => 0.0,
+        }
+    }
+
+    fn press(&mut self, button: Button, down: bool) {
+        if let Some(bit) = BUTTON_BITS.iter().position(|&b| b == button)
+            && down
+        {
+            self.buttons |= 1 << bit;
+        }
+    }
+
+    /// Whether someone did something between `self` and `other`: a button changed, or a stick
+    /// crossed half its travel. Stick noise around the centre is not "someone".
+    pub fn input_since(&self, other: &State) -> bool {
+        let pushed = |s: &State| s.axes.map(|a| a.abs() >= 0.5);
+        (self.buttons != other.buttons && self.buttons & !other.buttons != 0) || pushed(self) != pushed(other)
+    }
+}
+
+/// A stick byte (0 at the left or top, 255 at the right or bottom) as -1..1.
+fn stick(byte: u8, flip: bool) -> f32 {
+    let value = ((f32::from(byte) - 128.0) / 127.0).clamp(-1.0, 1.0);
+    if flip { -value } else { value }
+}
+
+/// Reads an input report. `bluetooth` says how the pad is connected, and `dualsense` which pad it
+/// is: report `0x01` means different layouts for the two.
+///
+/// - DualSense over USB (`0x01`) and over Bluetooth in its full mode (`0x31`): sticks, then the
+///   analog triggers, a counter, and three bytes of buttons.
+/// - Over Bluetooth before anyone switches it to the full mode — which is how it arrives when
+///   nothing (Steam, a game) has talked to it — the DualSense sends `0x01` in the DUALSHOCK 4's
+///   layout: sticks, three bytes of buttons, then the triggers. The DUALSHOCK 4 uses that layout
+///   over USB (`0x01`) and, three bytes in, over Bluetooth (`0x11`).
+pub fn parse(report: &[u8], bluetooth: bool, dualsense: bool) -> Option<State> {
+    let (offset, ds5) = match report.first()? {
+        0x01 if dualsense && !bluetooth => (1, true),
+        0x01 => (1, false),
+        0x31 => (2, true),
+        0x11 => (3, false),
+        _ => return None,
+    };
+    let data = report.get(offset..offset + 10)?;
+    let (b0, b1, b2) = if ds5 { (data[7], data[8], data[9]) } else { (data[4], data[5], data[6]) };
+    let mut state = State {
+        buttons: 0,
+        axes: [stick(data[0], false), stick(data[1], true), stick(data[2], false), stick(data[3], true)],
+    };
+    state.press(Button::West, b0 & 0x10 != 0);
+    state.press(Button::South, b0 & 0x20 != 0);
+    state.press(Button::East, b0 & 0x40 != 0);
+    state.press(Button::North, b0 & 0x80 != 0);
+    // The d-pad is a hat: 0 up, clockwise to 7, 8 (or more) at rest.
+    let hat = b0 & 0x0f;
+    state.press(Button::DPadUp, matches!(hat, 7 | 0 | 1));
+    state.press(Button::DPadRight, matches!(hat, 1..=3));
+    state.press(Button::DPadDown, matches!(hat, 3..=5));
+    state.press(Button::DPadLeft, matches!(hat, 5..=7));
+    state.press(Button::LeftTrigger, b1 & 0x01 != 0);
+    state.press(Button::RightTrigger, b1 & 0x02 != 0);
+    state.press(Button::LeftTrigger2, b1 & 0x04 != 0);
+    state.press(Button::RightTrigger2, b1 & 0x08 != 0);
+    state.press(Button::Select, b1 & 0x10 != 0);
+    state.press(Button::Start, b1 & 0x20 != 0);
+    state.press(Button::LeftThumb, b1 & 0x40 != 0);
+    state.press(Button::RightThumb, b1 & 0x80 != 0);
+    state.press(Button::Mode, b2 & 0x01 != 0);
+    Some(state)
+}
+
+/// A Sony pad found over HID, as the last report left it.
+#[derive(Debug, Clone)]
+pub struct SonyPad {
+    pub path: String,
+    pub name: &'static str,
+    pub product: u16,
+    pub state: State,
+    /// When someone last pressed or pushed something on it.
+    pub last_input: Option<std::time::Instant>,
+}
+
+#[cfg(windows)]
+pub use reader::Reader;
+
+#[cfg(windows)]
+mod reader {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, SP_DEVICE_INTERFACE_DATA,
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
+        SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    };
+    use windows_sys::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes, HidD_GetHidGuid};
+    use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
+    };
+
+    use super::{PRODUCTS, SonyPad, VENDOR, parse};
+
+    /// How often the HID devices are listed again, to find a pad connected later.
+    const SCAN_EVERY: Duration = Duration::from_secs(2);
+
+    /// The Sony pads connected, kept current by threads of their own: one that lists the HID
+    /// devices every two seconds, and one per pad blocked on its reports.
+    pub struct Reader {
+        pads: Arc<Mutex<Vec<SonyPad>>>,
+    }
+
+    impl Reader {
+        pub fn new() -> Reader {
+            let pads: Arc<Mutex<Vec<SonyPad>>> = Arc::new(Mutex::new(Vec::new()));
+            let shared = pads.clone();
+            let spawned = std::thread::Builder::new()
+                .name("sony-hid-scan".into())
+                .spawn(move || loop {
+                    for (path, product, name, dualsense) in list() {
+                        let known = shared.lock().is_ok_and(|p| p.iter().any(|pad| pad.path == path));
+                        if !known {
+                            open(&shared, path, product, name, dualsense);
+                        }
+                    }
+                    std::thread::sleep(SCAN_EVERY);
+                });
+            if let Err(error) = spawned {
+                crate::logging!(crate::logging::Level::Warning, "controles", "Sony HID scan: {error}");
+            }
+            Reader { pads }
+        }
+
+        /// The pads as their last reports left them.
+        pub fn pads(&self) -> Vec<SonyPad> {
+            self.pads.lock().map(|p| p.clone()).unwrap_or_default()
+        }
+    }
+
+    /// The Sony pads among the HID devices: path, product, name, DualSense layout.
+    fn list() -> Vec<(String, u16, &'static str, bool)> {
+        let mut found = Vec::new();
+        // SAFETY: SetupAPI over the HID interface class; every buffer is sized by the API's own
+        // first call, and the list is destroyed at the end.
+        unsafe {
+            let mut guid = std::mem::zeroed();
+            HidD_GetHidGuid(&mut guid);
+            let set = SetupDiGetClassDevsW(&guid, std::ptr::null(), std::ptr::null_mut(), DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+            if set == INVALID_HANDLE_VALUE as isize {
+                return found;
+            }
+            for index in 0.. {
+                let mut interface: SP_DEVICE_INTERFACE_DATA = std::mem::zeroed();
+                interface.cbSize = size_of::<SP_DEVICE_INTERFACE_DATA>() as u32;
+                if SetupDiEnumDeviceInterfaces(set, std::ptr::null(), &guid, index, &mut interface) == 0 {
+                    break;
+                }
+                let mut size = 0u32;
+                SetupDiGetDeviceInterfaceDetailW(set, &interface, std::ptr::null_mut(), 0, &mut size, std::ptr::null_mut());
+                // `u64`s, for the alignment the detail structure needs.
+                let mut buffer = vec![0u64; (size as usize).div_ceil(8) + 1];
+                let detail = buffer.as_mut_ptr().cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+                (*detail).cbSize = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+                if SetupDiGetDeviceInterfaceDetailW(set, &interface, detail, size, std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+                    continue;
+                }
+                let start = std::ptr::addr_of!((*detail).DevicePath).cast::<u16>();
+                let mut length = 0;
+                while *start.add(length) != 0 {
+                    length += 1;
+                }
+                let path = String::from_utf16_lossy(std::slice::from_raw_parts(start, length));
+                // The path carries the IDs (`vid_054c&pid_0ce6`, or `vid&0002054c_pid&0ce6` over
+                // Bluetooth): no need to open what is not Sony's.
+                let lower = path.to_ascii_lowercase();
+                if !lower.contains("054c") {
+                    continue;
+                }
+                if let Some(&(product, name, dualsense)) =
+                    PRODUCTS.iter().find(|(pid, ..)| lower.contains(&format!("pid&{pid:04x}")) || lower.contains(&format!("pid_{pid:04x}")))
+                {
+                    found.push((path, product, name, dualsense));
+                }
+            }
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        found
+    }
+
+    fn open_handle(path: &str) -> Option<HANDLE> {
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        // SAFETY: a NUL-terminated path; shared read and write, so Steam and the system keep
+        // their own access to the pad.
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        (handle != INVALID_HANDLE_VALUE).then_some(handle)
+    }
+
+    /// Opens the pad, adds it to the list and starts its reading thread. A pad that does not
+    /// open is left for the next scan.
+    fn open(pads: &Arc<Mutex<Vec<SonyPad>>>, path: String, product: u16, name: &'static str, dualsense: bool) {
+        let Some(handle) = open_handle(&path) else {
+            return;
+        };
+        // SAFETY: an open HID handle and a sized attributes structure.
+        let vendor = unsafe {
+            let mut attributes: HIDD_ATTRIBUTES = std::mem::zeroed();
+            attributes.Size = size_of::<HIDD_ATTRIBUTES>() as u32;
+            HidD_GetAttributes(handle, &mut attributes);
+            attributes.VendorID
+        };
+        if vendor != VENDOR {
+            // SAFETY: the handle opened above.
+            unsafe { CloseHandle(handle) };
+            return;
+        }
+        let bluetooth = path.contains("00001124-0000-1000-8000-00805f9b34fb");
+        crate::logging!(
+            crate::logging::Level::Info,
+            "controles",
+            "connected over HID: {name} [054c:{product:04x}]{}",
+            if bluetooth { " via Bluetooth" } else { "" }
+        );
+        if let Ok(mut list) = pads.lock() {
+            list.push(SonyPad { path: path.clone(), name, product, state: Default::default(), last_input: None });
+        }
+        let pads = pads.clone();
+        // The handle crosses into the thread as a number: it is the thread's alone from here.
+        let raw = handle as usize;
+        let spawned = std::thread::Builder::new().name("sony-hid".into()).spawn(move || {
+            let handle = raw as HANDLE;
+            let mut report = [0u8; 128];
+            loop {
+                let mut read = 0u32;
+                // SAFETY: a blocking read into a buffer larger than any of these reports.
+                let ok = unsafe {
+                    ReadFile(handle, report.as_mut_ptr(), report.len() as u32, &mut read, std::ptr::null_mut())
+                };
+                if ok == 0 {
+                    break;
+                }
+                let Some(state) = parse(&report[..read as usize], bluetooth, dualsense) else {
+                    continue;
+                };
+                if let Ok(mut list) = pads.lock()
+                    && let Some(pad) = list.iter_mut().find(|pad| pad.path == path)
+                {
+                    if state.input_since(&pad.state) {
+                        pad.last_input = Some(Instant::now());
+                    }
+                    pad.state = state;
+                }
+            }
+            // A failed read is the pad going away.
+            crate::logging!(crate::logging::Level::Info, "controles", "disconnected over HID: {name}");
+            if let Ok(mut list) = pads.lock() {
+                list.retain(|pad| pad.path != path);
+            }
+            // SAFETY: the handle this thread owns.
+            unsafe { CloseHandle(handle) };
+        });
+        if let Err(error) = spawned {
+            crate::logging!(crate::logging::Level::Warning, "controles", "Sony HID reader: {error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the probe read from a DualSense over Bluetooth, at rest (report `0x01`, the simple
+    /// layout: sticks near the centre, hat `8`, a counter in the third button byte).
+    const DUALSENSE_BT_REST: [u8; 12] = [0x01, 0x86, 0x87, 0x82, 0x7b, 0x08, 0x00, 0x24, 0x00, 0x00, 0x00, 0x00];
+
+    #[test]
+    fn a_dualsense_at_rest_over_bluetooth_presses_nothing() {
+        let state = parse(&DUALSENSE_BT_REST, true, true).unwrap();
+        for button in BUTTON_BITS {
+            assert!(!state.is_pressed(button), "{button:?}");
+        }
+        assert!(state.value(Axis::LeftStickX).abs() < 0.1);
+        assert!(state.value(Axis::LeftStickY).abs() < 0.1);
+    }
+
+    #[test]
+    fn the_simple_layout_names_the_buttons() {
+        let mut report = DUALSENSE_BT_REST;
+        report[5] = 0x20 | 0x02; // cross, hat right
+        report[6] = 0x20 | 0x01; // options, L1
+        report[7] = 0x01; // PS
+        let state = parse(&report, true, true).unwrap();
+        assert!(state.is_pressed(Button::South));
+        assert!(state.is_pressed(Button::DPadRight));
+        assert!(!state.is_pressed(Button::DPadUp));
+        assert!(state.is_pressed(Button::Start));
+        assert!(state.is_pressed(Button::LeftTrigger));
+        assert!(state.is_pressed(Button::Mode));
+    }
+
+    #[test]
+    fn the_dualsense_layout_has_the_triggers_first() {
+        // USB report 0x01: sticks, L2, R2, counter, then the buttons.
+        let mut report = [0u8; 64];
+        report[0] = 0x01;
+        report[1..5].copy_from_slice(&[0xff, 0x00, 0x80, 0x80]);
+        report[8] = 0x80 | 0x08; // triangle, hat at rest
+        report[9] = 0x10; // create
+        let state = parse(&report, false, true).unwrap();
+        assert!(state.is_pressed(Button::North));
+        assert!(state.is_pressed(Button::Select));
+        assert!(state.value(Axis::LeftStickX) > 0.9);
+        assert!(state.value(Axis::LeftStickY) > 0.9, "top is up");
+        // The same bytes over Bluetooth's full mode, one byte further.
+        let mut bluetooth = [0u8; 78];
+        bluetooth[0] = 0x31;
+        bluetooth[2..12].copy_from_slice(&report[1..11]);
+        assert_eq!(parse(&bluetooth, true, true), Some(state));
+    }
+
+    #[test]
+    fn other_reports_are_ignored() {
+        assert_eq!(parse(&[0x05, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], false, true), None);
+        assert_eq!(parse(&[0x01, 0x80], true, true), None);
+        assert_eq!(parse(&[], true, true), None);
+    }
+
+    #[test]
+    fn noise_is_not_input_but_a_press_is() {
+        let rest = parse(&DUALSENSE_BT_REST, true, true).unwrap();
+        let mut moved = DUALSENSE_BT_REST;
+        moved[1] = 0x8a;
+        assert!(!parse(&moved, true, true).unwrap().input_since(&rest));
+        let mut pressed = DUALSENSE_BT_REST;
+        pressed[5] = 0x28;
+        assert!(parse(&pressed, true, true).unwrap().input_since(&rest));
+        // Letting go is not someone picking the pad up.
+        assert!(!rest.input_since(&parse(&pressed, true, true).unwrap()));
+    }
+}

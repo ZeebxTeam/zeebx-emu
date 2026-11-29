@@ -76,8 +76,16 @@ pub struct Gamepads {
     /// When the last event from any controller arrived: the controls tab uses it to say that
     /// nothing is arriving.
     last_event: Option<std::time::Instant>,
-    /// The controller that sent the last button press or stick push. See [`Gamepads::last_used`].
-    last_input: Option<gilrs::GamepadId>,
+    /// The `gilrs` controller that sent the last button press or stick push, and when. See
+    /// [`Gamepads::last_used`].
+    last_input: Option<(gilrs::GamepadId, std::time::Instant)>,
+    /// The Sony pads Windows.Gaming.Input does not list, read over HID. See [`super::sony`].
+    #[cfg(windows)]
+    sony: Option<super::sony::Reader>,
+    /// What [`Self::sony`] had at the last [`Self::poll`]: one snapshot per frame, so every
+    /// question in a frame sees the same pads.
+    #[cfg(windows)]
+    sony_pads: Vec<super::sony::SonyPad>,
     /// When `gilrs` last said that a controller connected.
     last_connection: Option<std::time::Instant>,
     /// What the last check of `/dev/input` saw. See [`Gamepads::check_devices`].
@@ -117,6 +125,10 @@ impl Gamepads {
             seen: std::collections::HashSet::new(),
             last_event: None,
             last_input: None,
+            #[cfg(windows)]
+            sony: Some(super::sony::Reader::new()),
+            #[cfg(windows)]
+            sony_pads: Vec::new(),
             last_connection: None,
             #[cfg(target_os = "linux")]
             devices: None,
@@ -133,6 +145,14 @@ impl Gamepads {
             }
             for event in events {
                 self.note(&event);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(sony) = &self.sony {
+            self.sony_pads = sony.pads();
+            let newest = self.sony_pads.iter().filter_map(|pad| pad.last_input).max();
+            if newest.is_some() {
+                self.last_event = self.last_event.max(newest);
             }
         }
         // After the events: a controller `gilrs` has just connected is already noted.
@@ -160,9 +180,11 @@ impl Gamepads {
         };
         let pad = gilrs.gamepad(event.id);
         match event.event {
-            EventType::ButtonPressed(..) => self.last_input = Some(event.id),
+            EventType::ButtonPressed(..) => {
+                self.last_input = Some((event.id, std::time::Instant::now()))
+            }
             EventType::AxisChanged(_, value, _) if value.abs() >= AXIS_THRESHOLD => {
-                self.last_input = Some(event.id)
+                self.last_input = Some((event.id, std::time::Instant::now()))
             }
             _ => {}
         }
@@ -283,10 +305,29 @@ impl Gamepads {
     /// It is still a name, not an index: the system's index changes when someone disconnects a
     /// controller, and the settings saved yesterday have to hold today.
     pub fn names(&self) -> Vec<String> {
-        let Some(gilrs) = &self.gilrs else {
-            return Vec::new();
+        number_duplicates(self.all().iter().map(Pad::name))
+    }
+
+    /// Every connected controller, in a stable order: the ones `gilrs` reads, then the Sony
+    /// pads read over HID that `gilrs` does not also list.
+    fn all(&self) -> Vec<Pad<'_>> {
+        #[allow(unused_mut)]
+        let mut all: Vec<Pad<'_>> = match &self.gilrs {
+            Some(gilrs) => gilrs.gamepads().map(|(_, pad)| Pad::Gilrs(pad)).collect(),
+            None => Vec::new(),
         };
-        number_duplicates(gilrs.gamepads().map(|(_, pad)| pad.name().to_string()))
+        #[cfg(windows)]
+        for sony in &self.sony_pads {
+            // If Windows ever lists it after all (or a driver exposes it), it is the same pad:
+            // it must not appear twice.
+            let listed = all.iter().any(|pad| {
+                pad.vendor() == Some(super::sony::VENDOR) && pad.product() == Some(sony.product)
+            });
+            if !listed {
+                all.push(Pad::Sony(sony));
+            }
+        }
+        all
     }
 
     /// The controller named `device`; with no name, the one whose turn it is for the port.
@@ -297,16 +338,12 @@ impl Gamepads {
     /// port one, the second for port two. While every port with no selection took the first
     /// controller, enabling port two just to play with two duplicated controller one on both — and
     /// the game that asks "player 2, press a button" never saw a real second player.
-    fn find(&self, device: Option<&str>, port: usize) -> Option<gilrs::Gamepad<'_>> {
-        let gilrs = self.gilrs.as_ref()?;
-        match device {
-            Some(name) => {
-                let which = self.names().iter().position(|n| n == name)?;
-                gilrs.gamepads().nth(which)
-            }
-            None => gilrs.gamepads().nth(port),
-        }
-        .map(|(_, pad)| pad)
+    fn find(&self, device: Option<&str>, port: usize) -> Option<Pad<'_>> {
+        let which = match device {
+            Some(name) => self.names().iter().position(|n| n == name)?,
+            None => port,
+        };
+        self.all().into_iter().nth(which)
     }
 
     /// Who the port's controller is, to find its motion sensor: the name the system gives it,
@@ -317,7 +354,11 @@ impl Gamepads {
     /// the same controller "Nintendo Switch Pro Controller".
     pub fn identity(&self, device: Option<&str>, port: usize) -> Option<(String, u16, u16, usize)> {
         let gilrs = self.gilrs.as_ref()?;
-        let pad = self.find(device, port)?;
+        // A Sony pad read over HID has no motion sensor found by name here.
+        #[allow(irrefutable_let_patterns)]
+        let Pad::Gilrs(pad) = self.find(device, port)? else {
+            return None;
+        };
         let key_id = |p: &gilrs::Gamepad<'_>| (p.os_name().to_string(), p.vendor_id(), p.product_id());
         let (name, vendor, product) = key_id(&pad);
         let order = gilrs
@@ -328,53 +369,51 @@ impl Gamepads {
         Some((name, vendor?, product?, order))
     }
 
+    /// The position in [`Self::all`] of the controller that sent the last button press or stick
+    /// push, whichever reader saw it.
+    fn last_used_index(&self) -> Option<usize> {
+        let mut newest: Option<(usize, std::time::Instant)> = None;
+        for (index, pad) in self.all().iter().enumerate() {
+            let when = match pad {
+                Pad::Gilrs(pad) => self
+                    .last_input
+                    .filter(|(id, _)| *id == pad.id())
+                    .map(|(_, when)| when),
+                #[cfg(windows)]
+                Pad::Sony(pad) => pad.last_input,
+            };
+            if let Some(when) = when
+                && newest.is_none_or(|(_, other)| when > other)
+            {
+                newest = Some((index, when));
+            }
+        }
+        newest.map(|(index, _)| index)
+    }
+
     /// The controller someone is holding: the one that sent the last button press or stick
     /// push, or, before anyone touched one, the first connected. `None` with no controller.
     ///
     /// It is what the HTPC's button prompts follow: with an Xbox pad and a DualSense both
     /// connected, the prompts are those of the one in the player's hands.
     pub fn last_used(&self) -> Option<PadInfo> {
-        let gilrs = self.gilrs.as_ref()?;
-        let pad = self
-            .last_input
-            .and_then(|id| gilrs.connected_gamepad(id))
-            .or_else(|| gilrs.gamepads().next().map(|(_, pad)| pad))?;
-        Some(PadInfo {
-            name: pad.name().to_string(),
-            os_name: pad.os_name().to_string(),
-            vendor: pad.vendor_id(),
-            product: pad.product_id(),
-        })
+        let index = self.last_used_index().unwrap_or(0);
+        self.all().get(index).map(Pad::info)
     }
 
     /// The connected controllers: each one's name as [`Self::names`] gives it — what a port's
     /// `device` stores — and what it is.
     pub fn pads(&self) -> Vec<(String, PadInfo)> {
-        let Some(gilrs) = &self.gilrs else {
-            return Vec::new();
-        };
         self.names()
             .into_iter()
-            .zip(gilrs.gamepads())
-            .map(|(name, (_, pad))| {
-                let info = PadInfo {
-                    name: pad.name().to_string(),
-                    os_name: pad.os_name().to_string(),
-                    vendor: pad.vendor_id(),
-                    product: pad.product_id(),
-                };
-                (name, info)
-            })
+            .zip(self.all().iter().map(Pad::info))
             .collect()
     }
 
     /// The [`Self::names`] name of the controller that sent the last button press or stick push:
     /// the one to give a port when its player presses "this one is mine".
     pub fn last_used_name(&self) -> Option<String> {
-        let gilrs = self.gilrs.as_ref()?;
-        let id = self.last_input?;
-        let index = gilrs.gamepads().position(|(other, _)| other == id)?;
-        self.names().into_iter().nth(index)
+        self.names().into_iter().nth(self.last_used_index()?)
     }
 
     /// Whether the source is triggered on the player's controller.
@@ -398,17 +437,13 @@ impl Gamepads {
         if matches!(source, Source::Button { name } if name == "Mode") && xinput_guide::pressed() {
             return true;
         }
-        let Some(gilrs) = &self.gilrs else {
-            return false;
-        };
-        gilrs.gamepads().any(|(_, pad)| is_triggered(&pad, source))
+        self.all().iter().any(|pad| is_triggered(pad, source))
     }
 
     /// The first button pressed on any connected controller, to capture a shortcut. Only
     /// buttons: a shortcut on an axis would fire with the stick off center.
     pub fn first_button_from_any(&self) -> Option<Source> {
-        let gilrs = self.gilrs.as_ref()?;
-        gilrs.gamepads().find_map(|(_, pad)| {
+        self.all().iter().find_map(|pad| {
             BUTTONS
                 .iter()
                 .find(|(_, button)| pad.is_pressed(*button))
@@ -444,6 +479,68 @@ impl Gamepads {
             }
         }
         None
+    }
+}
+
+/// A connected controller: one `gilrs` reads, or — on Windows — a Sony pad read over HID.
+enum Pad<'a> {
+    Gilrs(gilrs::Gamepad<'a>),
+    #[cfg(windows)]
+    Sony(&'a super::sony::SonyPad),
+}
+
+impl Pad<'_> {
+    fn name(&self) -> String {
+        match self {
+            Pad::Gilrs(pad) => pad.name().to_string(),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.name.to_string(),
+        }
+    }
+
+    fn vendor(&self) -> Option<u16> {
+        match self {
+            Pad::Gilrs(pad) => pad.vendor_id(),
+            #[cfg(windows)]
+            Pad::Sony(_) => Some(super::sony::VENDOR),
+        }
+    }
+
+    fn product(&self) -> Option<u16> {
+        match self {
+            Pad::Gilrs(pad) => pad.product_id(),
+            #[cfg(windows)]
+            Pad::Sony(pad) => Some(pad.product),
+        }
+    }
+
+    fn info(&self) -> PadInfo {
+        PadInfo {
+            name: self.name(),
+            os_name: match self {
+                Pad::Gilrs(pad) => pad.os_name().to_string(),
+                #[cfg(windows)]
+                Pad::Sony(pad) => pad.name.to_string(),
+            },
+            vendor: self.vendor(),
+            product: self.product(),
+        }
+    }
+
+    fn is_pressed(&self, button: Button) -> bool {
+        match self {
+            Pad::Gilrs(pad) => pad.is_pressed(button),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.state.is_pressed(button),
+        }
+    }
+
+    fn value(&self, axis: Axis) -> f32 {
+        match self {
+            Pad::Gilrs(pad) => pad.value(axis),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.state.value(axis),
+        }
     }
 }
 
@@ -529,7 +626,7 @@ fn openable_nodes(dir: &std::path::Path) -> std::collections::BTreeSet<InputNode
 
 /// Whether the source is triggered on a controller. The keyboard does not belong here: it
 /// answers no.
-fn is_triggered(pad: &gilrs::Gamepad<'_>, source: &Source) -> bool {
+fn is_triggered(pad: &Pad<'_>, source: &Source) -> bool {
     match source {
         Source::Key { .. } => false,
         Source::Button { name } => {
@@ -750,6 +847,10 @@ mod tests {
         let pads = Gamepads {
             gilrs: None,
             last_input: None,
+            #[cfg(windows)]
+            sony: None,
+            #[cfg(windows)]
+            sony_pads: Vec::new(),
             seen: Default::default(),
             last_event: None,
             last_connection: None,

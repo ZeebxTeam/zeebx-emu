@@ -5597,6 +5597,7 @@ dependencies = [
  "sevenz-rust2",
  "symphonia",
  "ureq",
+ "windows-sys 0.59.0",
  "zeebx-core",
  "zip",
  "zune-jpeg",
