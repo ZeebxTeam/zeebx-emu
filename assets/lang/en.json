@@ -504,6 +504,7 @@
   "htpc.settings.p1_pad": "Player 1 controller",
   "htpc.settings.p2_pad": "Player 2 controller",
   "htpc.settings.pad_auto": "Automatic (first connected)",
+  "htpc.settings.pad_auto_second": "Automatic (second connected)",
   "htpc.settings.pad_none": "None",
   "htpc.prompt.controller": "Controller",
   "htpc.settings.ui_sounds": "Interface sounds",

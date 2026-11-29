@@ -504,6 +504,7 @@
   "htpc.settings.p1_pad": "Control del jugador 1",
   "htpc.settings.p2_pad": "Control del jugador 2",
   "htpc.settings.pad_auto": "Automático (el primero conectado)",
+  "htpc.settings.pad_auto_second": "Automático (el segundo conectado)",
   "htpc.settings.pad_none": "Ninguno",
   "htpc.prompt.controller": "Control",
   "htpc.settings.ui_sounds": "Sonidos de la interfaz",

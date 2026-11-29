@@ -60,7 +60,9 @@ Rectangle {
         const current = HtpcController.playerPad(port)
         const first = port === 0 ? tr("htpc.settings.pad_auto") : tr("htpc.settings.pad_none")
         let value = first
-        if (current === -1)
+        if (current === -3)
+            value = tr("htpc.settings.pad_auto_second")
+        else if (current === -1)
             value = tr("htpc.pad.disconnected")
         else if (current >= 0)
             value = names[current]

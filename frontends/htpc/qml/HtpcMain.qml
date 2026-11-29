@@ -145,7 +145,7 @@ ApplicationWindow {
     }
 
     function openControllerPanel() {
-        HtpcController.playSound("open")
+        HtpcController.playSound("pop")
         controllerPanel.reset()
         controllerPanelOpen = true
         HtpcController.muteNavigation()
@@ -758,7 +758,7 @@ ApplicationWindow {
             id: controllerPanel
             anchors.fill: parent
             anchors.margins: root.safeMargin()
-            visible: root.controllerPanelOpen && !root.playing && !root.settingsOpen
+            shown: root.controllerPanelOpen && !root.playing && !root.settingsOpen
             z: 45
             host: root
         }

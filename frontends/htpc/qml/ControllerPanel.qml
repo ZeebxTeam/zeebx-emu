@@ -13,6 +13,11 @@ Item {
 
     property int rowIndex: 0
     property int revision: 0
+    // Open or closed. Not `visible`: the panel stays on screen while it closes, so the closing
+    // can be seen.
+    property bool shown: false
+
+    visible: shown || card.opacity > 0.01
 
     readonly property real u: Math.max(0.5, height / 1080)
 
@@ -115,10 +120,17 @@ Item {
         }
     }
 
-    // Anywhere outside the card closes it.
-    MouseArea {
+    // Anywhere outside the card closes it; the rest of the screen dims a little while it is open.
+    Rectangle {
         anchors.fill: parent
-        onClicked: panel.host.closeControllerPanel()
+        color: "#000000"
+        opacity: panel.shown ? 0.35 : 0
+        Behavior on opacity { NumberAnimation { duration: 200 } }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: panel.host.closeControllerPanel()
+        }
     }
 
     Rectangle {
@@ -132,6 +144,20 @@ Item {
         color: HtpcController.surfaceSolidColor
         border.width: 1
         border.color: HtpcController.borderColor
+
+        // It grows out of the controller pill — from its top right corner, overshooting a
+        // little, as a bubble pops — and shrinks back into it, quicker and without the bounce.
+        transformOrigin: Item.TopRight
+        scale: panel.shown ? 1 : 0.78
+        opacity: panel.shown ? 1 : 0
+        Behavior on scale {
+            NumberAnimation {
+                duration: panel.shown ? 320 : 140
+                easing.type: panel.shown ? Easing.OutBack : Easing.InCubic
+                easing.overshoot: 1.7
+            }
+        }
+        Behavior on opacity { NumberAnimation { duration: panel.shown ? 160 : 140 } }
 
         // The card's pointer, up to the pill.
         Rectangle {
@@ -201,6 +227,15 @@ Item {
                 Column {
                     width: column.width
                     spacing: 6 * panel.u
+                    // The rows arrive one after the other, a beat apart, behind the card.
+                    opacity: panel.shown ? 1 : 0
+                    transform: Translate { x: panel.shown ? 0 : 18 * panel.u; Behavior on x { NumberAnimation { duration: 260; easing.type: Easing.OutCubic } } }
+                    Behavior on opacity {
+                        SequentialAnimation {
+                            PauseAnimation { duration: panel.shown ? 60 + index * 35 : 0 }
+                            NumberAnimation { duration: 200 }
+                        }
+                    }
 
                     Text {
                         visible: !!modelData.header

@@ -476,6 +476,21 @@ fn reset_theme_sounds() {
     });
 }
 
+/// Takes the pad `name` away from every port but `keep`: one pad, one player. Player 1 goes back
+/// to the first connected pad; any other port is switched off.
+fn release_elsewhere(core: &mut emu_core::Core, keep: usize, name: &str) {
+    for port in 0..zeebx::input::PORTS {
+        if port == keep {
+            continue;
+        }
+        let player = core.settings.controls.player_mut(port);
+        if player.device.as_deref() == Some(name) {
+            player.device = None;
+            player.enabled = port == 0;
+        }
+    }
+}
+
 fn active_theme_from<'a>(themes: &'a [HtpcTheme], id: &str) -> &'a HtpcTheme {
     themes
         .iter()
@@ -785,7 +800,9 @@ impl qobject::HtpcController {
             core.each_frame();
             core.host_input.gamepads.poll();
             let combo = core.settings.htpc.quick_menu;
-            let pressed = htpc_input::read_gamepads(&core.host_input.gamepads, combo);
+            let primary = core.settings.controls.player(0).and_then(|p| p.device.clone());
+            let pressed =
+                htpc_input::read_gamepads(&core.host_input.gamepads, combo, primary.as_deref());
 
             let refresh_status = with_htpc(|rt| {
                 let due = rt
@@ -1236,6 +1253,7 @@ impl qobject::HtpcController {
             if already {
                 return 0;
             }
+            release_elsewhere(core, 0, &name);
             let player = core.settings.controls.player_mut(0);
             player.enabled = true;
             player.device = Some(name);
@@ -1281,8 +1299,13 @@ impl qobject::HtpcController {
             return -2;
         };
         emu_core::with(|core| {
-            let player = core.settings.controls.player(port);
-            match player.filter(|p| p.enabled).and_then(|p| p.device.clone()) {
+            let player = core.settings.controls.player(port).filter(|p| p.enabled);
+            // A port past the first with no controller of its own takes the pad at its position
+            // — player 2 the second connected. That is a pad playing, not "none": -3 says so.
+            if port > 0 && player.is_some_and(|p| p.device.is_none()) {
+                return -3;
+            }
+            match player.and_then(|p| p.device.clone()) {
                 None => -2,
                 Some(name) => core
                     .host_input
@@ -1303,6 +1326,9 @@ impl qobject::HtpcController {
             let name = usize::try_from(index)
                 .ok()
                 .and_then(|i| core.host_input.gamepads.names().into_iter().nth(i));
+            if let Some(name) = &name {
+                release_elsewhere(core, port, name);
+            }
             let player = core.settings.controls.player_mut(port);
             // Player 1 always plays: without a controller of its own it takes the first one.
             player.enabled = port == 0 || name.is_some();

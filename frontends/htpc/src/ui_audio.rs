@@ -48,10 +48,12 @@ pub enum Cue {
     Toggle,
     /// Something that cannot be done.
     Error,
+    /// A small panel popping up — the controller panel.
+    Pop,
 }
 
 impl Cue {
-    const ALL: [Cue; 9] = [
+    const ALL: [Cue; 10] = [
         Cue::Move,
         Cue::Navigate,
         Cue::Tab,
@@ -61,6 +63,7 @@ impl Cue {
         Cue::Open,
         Cue::Toggle,
         Cue::Error,
+        Cue::Pop,
     ];
 
     /// The name QML uses: `"move"`, `"confirm"`…
@@ -75,6 +78,7 @@ impl Cue {
             "open" => Cue::Open,
             "toggle" => Cue::Toggle,
             "error" => Cue::Error,
+            "pop" => Cue::Pop,
             _ => return None,
         })
     }
@@ -548,6 +552,11 @@ fn synthesize(cue: Cue, rate: u32) -> Vec<f32> {
             note(196.0, 180.0, 0.0, 0.11, 0.2, 0.6);
             note(196.0, 180.0, 0.13, 0.14, 0.2, 0.6);
         }
+        // A bubble: a pure tone gliding fast upwards, and a soft tick as it breaks.
+        Cue::Pop => {
+            note(260.0, 1150.0, 0.0, 0.07, 0.24, 0.0);
+            note(1700.0, 1600.0, 0.045, 0.03, 0.05, 0.2);
+        }
     }
     // The room: two echoes, quieter each time.
     let delay = (0.075 * sr) as usize;
@@ -575,7 +584,7 @@ mod tests {
 
     #[test]
     fn names_round_trip() {
-        for name in ["move", "navigate", "tab", "confirm", "back", "launch", "open", "toggle", "error"] {
+        for name in ["move", "navigate", "tab", "confirm", "back", "launch", "open", "toggle", "error", "pop"] {
             assert!(Cue::from_name(name).is_some(), "{name}");
         }
         assert_eq!(Cue::from_name("nope"), None);

@@ -52,20 +52,39 @@ const ALL: [HtpcCommand; 13] = [
     HtpcCommand::QuickMenu,
 ];
 
-/// Reads the current pressed state of all 13 HTPC commands from all connected controllers.
-pub fn read_gamepads(gamepads: &Gamepads, combo: QuickMenuCombo) -> [bool; 13] {
-    let btn = |name: &str| gamepads.any_active(&Source::Button { name: name.to_string() });
+/// Reads the current pressed state of all 13 HTPC commands.
+///
+/// **Only player 1's controller drives the menus**, as on a console: `primary` is player 1's
+/// `device` (`None` = the first connected). While every pad navigated, a second player's pad —
+/// or the one just put down — moved the cursor too. Two things still come from any pad: Start,
+/// which is how a pad becomes player 1's, and the Quick Menu combo, which is the way back into a
+/// game whose pad was lost. And when player 1's pad is not connected, any pad navigates: a pad
+/// that went away must never lock the interface.
+pub fn read_gamepads(gamepads: &Gamepads, combo: QuickMenuCombo, primary: Option<&str>) -> [bool; 13] {
+    let names = gamepads.names();
+    let connected = match primary {
+        Some(name) => names.iter().any(|n| n == name),
+        None => !names.is_empty(),
+    };
+    let active = |source: Source| match connected {
+        true => gamepads.is_active(primary, 0, &source),
+        false => gamepads.any_active(&source),
+    };
+    let btn = |name: &str| active(Source::Button { name: name.to_string() });
     let axis = |name: &str, positive: bool| {
-        gamepads.any_active(&Source::Axis {
+        active(Source::Axis {
             name: name.to_string(),
             positive,
         })
     };
+    let any = |name: &str| gamepads.any_active(&Source::Button { name: name.to_string() });
 
+    // The guide comes from any pad on Windows anyway: XInput reports it per slot, with nothing to
+    // tell which pad a slot is.
     let quick_menu = match combo {
-        QuickMenuCombo::L3R3 => btn("LeftThumb") && btn("RightThumb"),
-        QuickMenuCombo::StartSelect => btn("Start") && btn("Select"),
-        QuickMenuCombo::Guide => btn("Mode"),
+        QuickMenuCombo::L3R3 => any("LeftThumb") && any("RightThumb"),
+        QuickMenuCombo::StartSelect => any("Start") && any("Select"),
+        QuickMenuCombo::Guide => any("Mode"),
     };
 
     [
@@ -80,7 +99,7 @@ pub fn read_gamepads(gamepads: &Gamepads, combo: QuickMenuCombo) -> [bool; 13] {
         btn("LeftTrigger"),
         btn("RightTrigger"),
         // Suppress standalone Start/Select when the Start+Select Quick Menu combo is held.
-        btn("Start") && !quick_menu,
+        any("Start") && !quick_menu,
         btn("Select") && !quick_menu,
         quick_menu,
     ]
