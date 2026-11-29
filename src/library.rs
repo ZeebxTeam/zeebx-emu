@@ -37,6 +37,10 @@ pub struct Game {
     /// The image that represents the game in the library. It comes from a cover placed next to
     /// the file or, failing that, from the largest icon the `.mif` holds.
     pub art: Option<Image>,
+    /// The largest icon the `.mif` holds — the game's own menu icon, at most 65×42 — whatever
+    /// `art` is. A theme wants the game's mark next to its cover, not instead of it: the HTPC's
+    /// top reel shows it.
+    pub icon: Option<Image>,
 }
 
 /// Where the information about a title in the console catalog came from.
@@ -202,23 +206,27 @@ pub fn detect_z_wheel(roms: Option<&Path>, games: &[Game]) -> Option<PathBuf> {
 fn describe(path: PathBuf) -> Option<Game> {
     let packed = crate::loader::archive::is_packed(&path);
     if !packed {
+        let icon = manifest(&path).and_then(|data| manifest_art(&data));
         return Some(Game {
             title: title_for(&path),
             clsid: applet_clsid(&path),
-            art: cover(&path).or_else(|| manifest_art(&manifest(&path)?)),
+            art: cover(&path).or_else(|| icon.clone()),
+            icon,
             path,
             packed,
         });
     }
     let module = archive::find_module(&path)?;
     let manifest = archive::find_manifest(&path, &module);
+    let icon = manifest.as_deref().and_then(manifest_art);
     Some(Game {
         title: archive::title_of(&path, &module),
         clsid: manifest
             .as_deref()
             .and_then(|data| MifFile::parse(data).ok())
             .and_then(|mif| mif.main_applet()),
-        art: cover(&path).or_else(|| manifest_art(manifest.as_deref()?)),
+        art: cover(&path).or_else(|| icon.clone()),
+        icon,
         path,
         packed,
     })
@@ -593,6 +601,7 @@ mod tests {
             clsid: Some(9),
             packed: false,
             art: None,
+            icon: None,
         }];
 
         index.refresh_roms(&games);

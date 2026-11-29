@@ -540,34 +540,45 @@ Item {
                     )
                     readonly property bool chosen: k === theme.cursor
                         && Math.abs(theme.position - theme.cursor) < 0.5
-                    readonly property bool hasLogo: game.logo !== undefined && game.logo !== ""
+                    // The game's own icon, from its `.mif` — every game has one, in roughly the
+                    // proportion of this tile (at most 65×42). Not the Z-Wheel's slide banners:
+                    // only twelve games have one, and they are the publishers' marks, squeezed
+                    // into a 64×64 texture the 3D stage stretches.
+                    readonly property bool hasIcon: game.icon !== undefined && game.icon !== ""
+                    // The tile takes the icon's own proportion — most are close to square, some
+                    // wider —, so the icon fills it edge to edge instead of sitting between bars.
+                    readonly property real aspect: hasIcon && iconImage.sourceSize.height > 0
+                        ? Math.max(0.8, Math.min(2.2, iconImage.sourceSize.width / iconImage.sourceSize.height))
+                        : 1.75
 
                     visible: Math.abs(angle) < Math.PI / 2 * 0.92
                     z: 10 - Math.abs(angle)
-                    width: reel.height * 1.75 * front
-                    height: reel.height * (chosen ? 0.92 : 0.70) * (0.75 + 0.25 * front)
+                    height: reel.height * (chosen ? 0.98 : 0.74) * (0.75 + 0.25 * front)
+                    width: height * aspect * (0.55 + 0.45 * front)
                     x: reel.width / 2 + reel.width * 0.47 * Math.sin(angle) - width / 2
                     y: (reel.height - height) / 2
-                    radius: 10 * theme.u
-                    color: hasLogo ? "#f4f5f7" : Qt.rgba(1, 1, 1, 0.07)
-                    border.width: hasLogo ? 0 : 1
-                    border.color: Qt.rgba(1, 1, 1, 0.12)
-                    opacity: chosen ? 1 : 0.15 + 0.55 * front * front
+                    radius: 8 * theme.u
+                    color: hasIcon ? "#0b0d12" : Qt.rgba(1, 1, 1, 0.07)
+                    border.width: chosen ? 3 * theme.u : 1
+                    border.color: chosen ? htpc.accentColor : Qt.rgba(1, 1, 1, 0.14)
+                    opacity: chosen ? 1 : 0.18 + 0.6 * front * front
                     Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
                     Image {
+                        id: iconImage
                         anchors.fill: parent
-                        anchors.margins: 5 * theme.u
-                        visible: panel.hasLogo
-                        source: visible ? panel.game.logo : ""
-                        fillMode: Image.PreserveAspectFit
+                        anchors.margins: panel.chosen ? 3 * theme.u : 1
+                        visible: panel.hasIcon
+                        source: visible ? panel.game.icon : ""
+                        fillMode: Image.PreserveAspectCrop
+                        // The icons are a few dozen pixels: smoothing keeps them from turning into
+                        // blocks at TV size, and no mipmaps, which only blur an image enlarged.
                         smooth: true
-                        mipmap: true
                     }
                     Text {
                         anchors.fill: parent
                         anchors.margins: 6 * theme.u
-                        visible: !panel.hasLogo
+                        visible: !panel.hasIcon
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                         wrapMode: Text.Wrap

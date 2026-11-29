@@ -660,6 +660,7 @@ impl Core {
         let key_id: usize = key_id.parse().ok()?;
         match kind {
             "cover" => self.cover(key_id),
+            "icon" => self.games.get(key_id)?.icon.as_ref(),
             "logo" => self.zwheel_metadata.as_ref()?.info(key_id as u32)?.logo.as_ref(),
             "rating" => self.zwheel_metadata.as_ref()?.info(key_id as u32)?.rating.as_ref(),
             _ => None,

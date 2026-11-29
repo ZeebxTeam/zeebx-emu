@@ -212,6 +212,8 @@ const COVER: i32 = USER_ROLE + 4;
 const SHARP_COVER: i32 = USER_ROLE + 5;
 const LOGO: i32 = USER_ROLE + 6;
 const RATING: i32 = USER_ROLE + 7;
+/// The game's own `.mif` icon: `image://zeebx/icon/<generation>/<index>`, empty when it has none.
+const ICON: i32 = USER_ROLE + 8;
 
 /// The image frame in a grid card, portrait, in the proportion of the boxes the Z-Wheel carries
 /// (170×220). `LibraryGrid.qml` draws the card with these measurements.
@@ -329,6 +331,10 @@ impl qobject::Library {
                     true => text(&format!("image://zeebx/logo/{generation}/{}", class_id.unwrap_or(0))),
                     false => text(""),
                 },
+                ICON => match emu_core.games[game_index].icon.is_some() {
+                    true => text(&format!("image://zeebx/icon/{generation}/{game_index}")),
+                    false => text(""),
+                },
                 RATING => match info.is_some_and(|info| info.rating.is_some()) {
                     true => text(&format!(
                         "image://zeebx/rating/{generation}/{}",
@@ -356,6 +362,7 @@ impl qobject::Library {
             (SHARP_COVER, "sharpCover"),
             (LOGO, "logo"),
             (RATING, "rating"),
+            (ICON, "icon"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }
@@ -376,6 +383,7 @@ impl qobject::Library {
             (SHARP_COVER, "sharpCover"),
             (LOGO, "logo"),
             (RATING, "rating"),
+            (ICON, "icon"),
         ] {
             item.insert(QString::from(name), self.data(&index, role));
         }

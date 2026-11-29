@@ -401,6 +401,7 @@ mod tests {
             clsid: Some(0x0100_201e),
             packed: false,
             art: None,
+            icon: None,
         };
         let zwheel_metadata = ZWheelMetadata {
             records: HashMap::from([(
