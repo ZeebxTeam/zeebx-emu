@@ -210,7 +210,22 @@ ApplicationWindow {
         }
     }
 
-    function dispatchCommand(code) {
+    // `fromKeyboard`: the command came from a key, not a pad — a key never claims player 1.
+    function dispatchCommand(code, fromKeyboard) {
+        // Start on a pad that is not player 1's makes it player 1's — on every screen, before
+        // the screen sees the press. After player 1 moves to another pad, the old one no longer
+        // drives the menus, and Start is how it comes back: it must work wherever the player is
+        // (the settings, a panel, the folder picker), not only on the library. Start on player 1's
+        // own pad is the screen's, as before. In a game the Quick Menu does the same.
+        if (code === 10 && !playing && !fromKeyboard && HtpcController.claimPrimary() === 1) {
+            HtpcController.playSound("confirm")
+            showToast(tr("htpc.pad.primary_set").replace("{name}", HtpcController.controllerName), false)
+            if (settingsOpen)
+                settingsOverlay.revision += 1
+            if (controllerPanelOpen)
+                controllerPanel.revision += 1
+            return
+        }
         if (folderPickerOpen) {
             folderPicker.handleCommand(code)
             return
@@ -252,7 +267,10 @@ ApplicationWindow {
         // Global shortcuts from the library showcase: Start is the controller, Select the
         // settings. Themes never see either.
         if (code === 10) {
-            startPressed()
+            if (fromKeyboard)
+                openControllerPanel()
+            else
+                startPressed()
             return
         }
         if (code === 11) {
@@ -462,7 +480,7 @@ ApplicationWindow {
                     break
                 }
                 if (code >= 0) {
-                    root.dispatchCommand(code)
+                    root.dispatchCommand(code, true)
                     event.accepted = true
                 }
             }
