@@ -88,3 +88,32 @@ launch — before any console port is configured. `frontends/htpc/src/htpc_input
 polls standard controller buttons directly across all connected gamepads and watches the
 configurable Quick Menu combo (`L3 + R3`, `Start + Select`, or `Guide`) without colliding with
 the Zeebo's `HOME` button.
+
+## Button prompts that follow the pad
+
+The prompts show the buttons of the pad in the player's hands, not of a pad chosen once in the
+settings. `Gamepads::last_used` is the pad that sent the last button press or stick push (the first
+connected before anyone touches one), and the [`gamepad-glyphs`](../../crates/gamepad-glyphs)
+crate tells its family from the USB IDs and the name. The icons are drawn by that crate as SVG and
+rasterized by `zeebx-qt-core` at the size they are shown: `image://zeebx/glyph/<family>/<button>/<px>`.
+
+The crate lives in this repository but is published on its own, under MIT OR Apache-2.0, for
+other projects: nothing in it may depend on Zeebx. The Z-Pad, which only Zeebx knows, is drawn by
+`zeebx-qt-core` with the crate's `badge`.
+
+Steam Input hides the real pad behind a virtual Xbox 360 one; on a Steam Deck (`SteamDeck=1`)
+the HTPC shows the Deck's buttons, anywhere else the Xbox layout.
+
+## Interface sounds and music
+
+`frontends/htpc/src/ui_audio.rs` opens a `cpal` stream of its own: the library makes sounds with no
+game open, when the emulator's stream does not exist. The cues are synthesized when it opens — a
+few sine partials each, so no sound files ship for them — and a theme may replace any with a WAV;
+Z-Wheel HD uses the Z-Wheel's own (`sounds_roll2_v2.wav`, `sounds_keyboard2.wav`,
+`sounds_transitioning.wav`, `sounds_alert.wav`) when the user has its package.
+
+The background music (`frontends/htpc/assets/music/`, royalty-free) is embedded and **streamed**:
+four minutes decoded at once would be some 85 MB of `f32`. A thread decodes a second ahead and
+loops it; it fades out during a game and while another window has the focus, and resumes where it
+stopped. The stream is closed before `main` returns: dropped in the thread-local's destructor, it
+ran inside `ExitProcess` on Windows and `cpal`'s join of its already-ended thread panicked.

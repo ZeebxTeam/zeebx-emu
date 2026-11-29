@@ -211,6 +211,32 @@ Rectangle {
                     value: coreSettings.value("audio.midi_effects") ? tr("controls.port.on") : tr("common.off"),
                     kind: "core_bool",
                 },
+                {
+                    id: "htpc.ui_sounds",
+                    label: tr("htpc.settings.ui_sounds"),
+                    value: HtpcController.uiSoundsOn() ? tr("controls.port.on") : tr("common.off"),
+                    kind: "action",
+                },
+                {
+                    id: "htpc.ui_sound_volume",
+                    label: tr("htpc.settings.ui_sound_volume"),
+                    value: HtpcController.uiSoundVolume() + "%",
+                    kind: "volume",
+                    index: HtpcController.uiSoundVolume(),
+                },
+                {
+                    id: "htpc.music",
+                    label: tr("htpc.settings.music"),
+                    value: HtpcController.musicOn() ? tr("controls.port.on") : tr("common.off"),
+                    kind: "action",
+                },
+                {
+                    id: "htpc.music_volume",
+                    label: tr("htpc.settings.music_volume"),
+                    value: HtpcController.musicVolume() + "%",
+                    kind: "volume",
+                    index: HtpcController.musicVolume(),
+                },
             ]
         }
         if (catIdx === 4) {
@@ -266,8 +292,19 @@ Rectangle {
         rowIndex = idx
         const row = rows[idx]
         const step = dir < 0 ? -1 : 1
+        // The rows that open something make their own sound.
+        if (row.id !== "library.roms_dir" && row.id !== "htpc.quit")
+            HtpcController.playSound("toggle")
 
-        if (row.id === "htpc.theme" && row.count > 0) {
+        if (row.id === "htpc.ui_sounds") {
+            HtpcController.toggleUiSounds()
+        } else if (row.id === "htpc.ui_sound_volume") {
+            HtpcController.setUiSoundVolume(Math.max(0, Math.min(100, row.index + step * 10)))
+        } else if (row.id === "htpc.music") {
+            HtpcController.toggleMusic()
+        } else if (row.id === "htpc.music_volume") {
+            HtpcController.setMusicVolume(Math.max(0, Math.min(100, row.index + step * 5)))
+        } else if (row.id === "htpc.theme" && row.count > 0) {
             HtpcController.selectTheme((row.index + step + row.count) % row.count)
         } else if (row.id === "htpc.palette" && row.count > 0) {
             HtpcController.selectPalette((row.index + step + row.count) % row.count)
@@ -321,13 +358,17 @@ Rectangle {
         if (code === 8) {
             categoryIndex = (categoryIndex - 1 + cats.length) % cats.length
             rowIndex = 0
+            HtpcController.playSound("tab")
         } else if (code === 9) {
             categoryIndex = (categoryIndex + 1) % cats.length
             rowIndex = 0
+            HtpcController.playSound("tab")
         } else if (code === 0 && rows.length > 0) {
             rowIndex = (rowIndex - 1 + rows.length) % rows.length
+            HtpcController.playSound("navigate")
         } else if (code === 1 && rows.length > 0) {
             rowIndex = (rowIndex + 1) % rows.length
+            HtpcController.playSound("navigate")
         } else if (code === 2) {
             applyRow(rowIndex, -1)
         } else if (code === 3 || code === 4) {
@@ -370,26 +411,11 @@ Rectangle {
 
                 Item { Layout.fillWidth: true }
 
-                Rectangle {
-                    radius: 10
-                    color: HtpcController.bgAltColor
-                    border.width: 1
-                    border.color: HtpcController.borderColor
-                    Layout.preferredHeight: 38
-                    Layout.preferredWidth: backBtnLbl.implicitWidth + 28
-
-                    Text {
-                        id: backBtnLbl
-                        anchors.centerIn: parent
-                        text: HtpcController.promptBack + "  ·  " + settingsView.tr("htpc.prompt.back")
-                        color: HtpcController.textColor
-                        font.pixelSize: 13
-                        font.bold: true
-                    }
-                    MouseArea {
-                        anchors.fill: parent
-                        onClicked: host.closeSettings()
-                    }
+                PromptHint {
+                    buttons: ["east"]
+                    text: settingsView.tr("htpc.prompt.back")
+                    size: 30
+                    onClicked: host.closeSettings()
                 }
             }
         }
@@ -547,17 +573,32 @@ Rectangle {
             Layout.preferredHeight: 48
             color: HtpcController.surfaceSolidColor
 
-            Text {
+            Row {
                 anchors.verticalCenter: parent.verticalCenter
                 anchors.left: parent.left
                 anchors.leftMargin: 28
-                text: HtpcController.promptOk + " " + settingsView.tr("htpc.prompt.change")
-                    + "    ← / → " + settingsView.tr("htpc.prompt.change")
-                    + "    " + HtpcController.promptL1 + "/" + HtpcController.promptR1 + " " + settingsView.tr("htpc.prompt.category")
-                    + "    " + HtpcController.promptBack + " " + settingsView.tr("htpc.prompt.back")
-                color: HtpcController.mutedColor
-                font.pixelSize: 13
-                font.bold: true
+                spacing: 32
+
+                PromptHint {
+                    buttons: ["south"]
+                    text: settingsView.tr("htpc.prompt.change")
+                    size: 28
+                }
+                PromptHint {
+                    buttons: ["dpad"]
+                    text: settingsView.tr("htpc.prompt.change")
+                    size: 28
+                }
+                PromptHint {
+                    buttons: ["left_shoulder", "right_shoulder"]
+                    text: settingsView.tr("htpc.prompt.category")
+                    size: 28
+                }
+                PromptHint {
+                    buttons: ["east"]
+                    text: settingsView.tr("htpc.prompt.back")
+                    size: 28
+                }
             }
         }
     }

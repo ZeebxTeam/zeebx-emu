@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Layouts
 import QtQuick.Window
 
 import zeebx
@@ -9,8 +8,14 @@ import zeebx.htpc
 //
 // Also serves as the reference implementation of the Zeebx HTPC community theme contract:
 // receives `library`, `htpc` (HtpcController) and `host` (HtpcMain), reads all colors from
-// `htpc.*` so per-theme palettes and accent overrides apply automatically, and responds to
-// unified gamepad/keyboard commands through `handleCommand(code)`.
+// `htpc.*` so per-theme palettes and accent overrides apply automatically, responds to unified
+// gamepad/keyboard commands through `handleCommand(code)`, shows the pad's own buttons with
+// `PromptHint`/`ButtonGlyph`, and gives sound to what it does with `htpc.playSound(cue)`.
+//
+// The look follows the console's Z-Wheel: the games turn on a wheel. Here the wheel is drawn
+// behind the stage and turns one notch per game, the covers stand on it with their reflection,
+// and the chosen game's name and description sit in the corner in large type, readable from the
+// couch.
 Item {
     id: theme
 
@@ -24,7 +29,12 @@ Item {
     property real position: 0
     property int total: 0
     property int version: 0
-    property string clockText: Qt.formatTime(new Date(), "HH:mm")
+    property date now: new Date()
+    // Starting a game: the cover comes forward and the screen fades out before `launchGame`.
+    property bool launching: false
+
+    // Every size is in 1080p pixels times `u`: the same layout on a 720p TV and on a 4K one.
+    readonly property real u: Math.max(0.5, height / 1080)
 
     // Files from the user's own Z-Wheel package, empty when there is none: Zeebx ships none of
     // them, and every element below that uses one has a drawn fallback. Read once — the package
@@ -57,6 +67,26 @@ Item {
     }
 
     onLibraryChanged: refreshModel()
+    onVisibleChanged: if (visible) launching = false
+
+    // The Z-Wheel's own interface sounds, when its package is there: the wheel's roll for each
+    // game, its key click for the menus, its transition to confirm and its alert. The host puts
+    // the built-in ones back when the theme changes.
+    Component.onCompleted: {
+        if (!zwheel)
+            return
+        const sounds = {
+            "move": "sounds_roll2_v2.wav",
+            "navigate": "sounds_keyboard2.wav",
+            "confirm": "sounds_transitioning.wav",
+            "error": "sounds_alert.wav",
+        }
+        for (const cue in sounds) {
+            const url = htpc.zwheelAsset(sounds[cue])
+            if (url !== "")
+                htpc.setSound(cue, url)
+        }
+    }
 
     Connections {
         target: theme.library
@@ -67,10 +97,10 @@ Item {
     }
 
     Timer {
-        interval: 15000
+        interval: 10000
         repeat: true
         running: theme.visible
-        onTriggered: theme.clockText = Qt.formatTime(new Date(), "HH:mm")
+        onTriggered: theme.now = new Date()
     }
 
     // Smooth damped spring chasing `cursor` (60/120fps on GPU).
@@ -84,6 +114,50 @@ Item {
         }
     }
 
+    function step(delta) {
+        if (activeTab !== 0 || total === 0) {
+            htpc.playSound("error")
+            return
+        }
+        cursor += delta
+        htpc.playSound("move")
+    }
+
+    function launch() {
+        if (launching || !host)
+            return
+        if (activeTab === 0 && total === 0) {
+            htpc.playSound("error")
+            return
+        }
+        launching = true
+        htpc.playSound("launch")
+        launchDelay.restart()
+    }
+
+    Timer {
+        id: launchDelay
+        interval: 420
+        onTriggered: {
+            if (theme.activeTab === 1)
+                theme.host.launchZWheel()
+            else
+                theme.host.launchGame(theme.line(theme.cursor))
+            // A game that did not open leaves the library on screen: bring it back.
+            if (theme.visible)
+                theme.launching = false
+        }
+    }
+
+    function switchTab() {
+        if (!(library && library.hasZWheel())) {
+            htpc.playSound("error")
+            return
+        }
+        activeTab = activeTab === 0 ? 1 : 0
+        htpc.playSound("tab")
+    }
+
     function handleCommand(code) {
         // Any button skips the opening, and does nothing else: the press that skips it must not
         // also launch the game under it.
@@ -91,34 +165,33 @@ Item {
             opening.finish()
             return
         }
+        if (launching)
+            return
         switch (code) {
         case 2: // Left
-            if (activeTab === 0 && total > 0)
-                cursor -= 1
+            step(-1)
             break
         case 3: // Right
-            if (activeTab === 0 && total > 0)
-                cursor += 1
+            step(1)
             break
         case 4: // Confirm / Play
-            if (activeTab === 1) {
-                if (host) host.launchZWheel()
-            } else if (total > 0 && host) {
-                host.launchGame(line(cursor))
-            }
+            launch()
             break
         case 7: // Action Y / Details
-            if (activeTab === 0 && total > 0 && host)
+            if (activeTab === 0 && total > 0 && host) {
+                htpc.playSound("open")
                 host.openDetails(line(cursor))
+            }
             break
         case 8: // L1 / TabPrev
         case 9: // R1 / TabNext
-            if (library && library.hasZWheel())
-                activeTab = activeTab === 0 ? 1 : 0
+            switchTab()
             break
         case 11: // Select -> quick launch Z-Wheel if installed
-            if (library && library.hasZWheel() && host)
-                host.launchZWheel()
+            if (library && library.hasZWheel() && host) {
+                activeTab = 1
+                launch()
+            }
             break
         }
     }
@@ -128,701 +201,847 @@ Item {
         (library && total > 0) ? library.item(line(cursor)) : ({})
     )
 
-    readonly property real reelHeight: Math.min(Math.max(height * 0.13, 62), 104)
-    readonly property real infoHeight: Math.min(Math.max(height * 0.15, 76), 124)
-
     // -------------------------------------------------------------------------
-    // Dynamic ambient backdrop synced to per-theme colors
+    // Backdrop: the palette, the Z-Wheel's stage, the wheel and a soft light on the stage
     // -------------------------------------------------------------------------
     Rectangle {
         anchors.fill: parent
         gradient: Gradient {
-            GradientStop { position: 0.0; color: htpc.bgColor }
-            GradientStop { position: 1.0; color: htpc.bgAltColor }
+            GradientStop { position: 0.0; color: htpc.bgAltColor }
+            GradientStop { position: 0.55; color: htpc.bgColor }
+            GradientStop { position: 1.0; color: htpc.bgColor }
         }
     }
 
-    // The Z-Wheel's own stage backdrop, tinted by the palette underneath.
     Image {
         anchors.fill: parent
         source: theme.zwheelBackdrop
         visible: source != ""
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
-        opacity: 0.35
+        opacity: 0.28
     }
 
-    // Soft ambient accent aura behind the center stage
+    // The light the covers stand in: a wide accent glow, brightest behind the chosen game.
+    Canvas {
+        id: glow
+        width: parent.width
+        height: parent.height
+        property color tint: htpc.accentColor
+        onTintChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            const cx = width / 2, cy = height * 0.47
+            const r = Math.max(width, height) * 0.42
+            const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r)
+            g.addColorStop(0, Qt.rgba(tint.r, tint.g, tint.b, 0.30))
+            g.addColorStop(0.45, Qt.rgba(tint.r, tint.g, tint.b, 0.10))
+            g.addColorStop(1, Qt.rgba(tint.r, tint.g, tint.b, 0))
+            ctx.fillStyle = g
+            ctx.fillRect(0, 0, width, height)
+        }
+    }
+
+    // The wheel. One notch (3°) per game: scrolling turns it, as the console's wheel turns.
+    // Drawn once; turning is the item's rotation, which costs the GPU nothing.
+    Canvas {
+        id: wheel
+        readonly property real centerY: theme.height * 1.14
+        width: theme.height * 1.80
+        height: width
+        x: (theme.width - width) / 2
+        y: centerY - height / 2
+        rotation: -theme.position * 3
+        antialiasing: true
+        property color ink: htpc.textColor
+        property color accent: htpc.accentColor
+        onInkChanged: requestPaint()
+        onAccentChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onPaint: {
+            const ctx = getContext("2d")
+            ctx.reset()
+            const c = width / 2
+            const r = c - 4
+            const ink = (a) => Qt.rgba(wheel.ink.r, wheel.ink.g, wheel.ink.b, a)
+            const acc = (a) => Qt.rgba(wheel.accent.r, wheel.accent.g, wheel.accent.b, a)
+            ctx.lineCap = "round"
+            // Rims.
+            ctx.lineWidth = 2
+            ctx.strokeStyle = ink(0.10)
+            ctx.beginPath(); ctx.arc(c, c, r * 0.985, 0, Math.PI * 2); ctx.stroke()
+            ctx.strokeStyle = ink(0.06)
+            ctx.beginPath(); ctx.arc(c, c, r * 0.80, 0, Math.PI * 2); ctx.stroke()
+            ctx.lineWidth = 1
+            ctx.beginPath(); ctx.arc(c, c, r * 0.62, 0, Math.PI * 2); ctx.stroke()
+            // Notches: one per game, a long accent one every ten.
+            for (let i = 0; i < 120; i++) {
+                const a = i * Math.PI * 2 / 120
+                const major = i % 10 === 0
+                const r0 = r * (major ? 0.905 : 0.935)
+                const r1 = r * 0.965
+                ctx.strokeStyle = major ? acc(0.55) : ink(0.16)
+                ctx.lineWidth = major ? 4 : 2
+                ctx.beginPath()
+                ctx.moveTo(c + Math.cos(a) * r0, c + Math.sin(a) * r0)
+                ctx.lineTo(c + Math.cos(a) * r1, c + Math.sin(a) * r1)
+                ctx.stroke()
+            }
+            // Spokes, faint, between the rims.
+            ctx.strokeStyle = ink(0.05)
+            ctx.lineWidth = 2
+            for (let i = 0; i < 24; i++) {
+                const a = i * Math.PI * 2 / 24 + Math.PI / 120
+                ctx.beginPath()
+                ctx.moveTo(c + Math.cos(a) * r * 0.62, c + Math.sin(a) * r * 0.62)
+                ctx.lineTo(c + Math.cos(a) * r * 0.80, c + Math.sin(a) * r * 0.80)
+                ctx.stroke()
+            }
+        }
+    }
+
+    // Darker at the top and the bottom, where the text sits.
     Rectangle {
-        width: Math.min(parent.width * 0.72, 920)
-        height: width * 0.56
-        radius: height / 2
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.verticalCenter: parent.verticalCenter
-        color: htpc.accentSoftColor
-        opacity: 0.55
-    }
-
-    // Concentric Z-Wheel decorative rings (pure QtQuick, 100% Qt 6.4 safe)
-    Rectangle {
-        width: parent.width * 0.86
-        height: parent.height * 0.44
-        radius: height / 2
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: 24
-        color: "transparent"
-        border.width: 2
-        border.color: htpc.accentColor
-        opacity: 0.18
-    }
-
-    Rectangle {
-        width: parent.width * 0.68
-        height: parent.height * 0.32
-        radius: height / 2
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.verticalCenter: parent.verticalCenter
-        anchors.verticalCenterOffset: 24
-        color: "transparent"
-        border.width: 1
-        border.color: htpc.textColor
-        opacity: 0.10
-    }
-
-    // -------------------------------------------------------------------------
-    // Main vertical layout
-    // -------------------------------------------------------------------------
-    ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 24
-        spacing: 12
+        gradient: Gradient {
+            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.45) }
+            GradientStop { position: 0.16; color: Qt.rgba(0, 0, 0, 0) }
+            GradientStop { position: 0.62; color: Qt.rgba(0, 0, 0, 0) }
+            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.62) }
+        }
+    }
 
-        // Top Bar: Brand + Tabs + Controller Status + Clock
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 16
+    // -------------------------------------------------------------------------
+    // Top bar: brand, tabs, controller and clock
+    // -------------------------------------------------------------------------
+    Item {
+        id: topBar
+        x: 56 * theme.u
+        y: 36 * theme.u
+        width: parent.width - 112 * theme.u
+        height: 56 * theme.u
 
-            // Brand badge
-            RowLayout {
-                spacing: 10
+        Row {
+            id: brand
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 14 * theme.u
 
-                Rectangle {
-                    width: 34
-                    height: 34
-                    radius: 9
-                    color: htpc.accentColor
+            Image {
+                anchors.verticalCenter: parent.verticalCenter
+                source: "qrc:/zeebx/zeebx.png"
+                width: 44 * theme.u
+                height: width
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+            }
 
-                    Text {
-                        anchors.centerIn: parent
-                        text: "Z"
-                        color: htpc.accentTextColor
-                        font.pixelSize: 19
-                        font.bold: true
-                    }
-                }
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: -2 * theme.u
 
                 Text {
                     text: "ZEEBX"
                     color: htpc.textColor
-                    font.pixelSize: 19
-                    font.bold: true
-                    font.letterSpacing: 1
+                    font.pixelSize: 26 * theme.u
+                    font.weight: Font.Black
+                    font.letterSpacing: 5 * theme.u
+                }
+                Text {
+                    text: theme.tr("htpc.badge")
+                    color: htpc.accentColor
+                    font.pixelSize: 12 * theme.u
+                    font.weight: Font.Bold
+                    font.letterSpacing: 4 * theme.u
+                }
+            }
+        }
+
+        // Tabs, with the bumpers that switch them and a bar that slides to the chosen one.
+        Row {
+            id: tabs
+            visible: !!(theme.library && theme.library.hasZWheel())
+            anchors.left: brand.right
+            anchors.leftMargin: 64 * theme.u
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 22 * theme.u
+
+            ButtonGlyph {
+                anchors.verticalCenter: parent.verticalCenter
+                button: "left_shoulder"
+                size: 30 * theme.u
+                opacity: 0.85
+            }
+
+            Repeater {
+                id: tabRepeater
+                model: [theme.tr("htpc.tab.all"), theme.tr("htpc.tab.zwheel")]
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: modelData
+                    color: index === theme.activeTab ? htpc.textColor : htpc.mutedColor
+                    font.pixelSize: 24 * theme.u
+                    font.weight: index === theme.activeTab ? Font.DemiBold : Font.Normal
+                    Behavior on color { ColorAnimation { duration: 160 } }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: if (theme.activeTab !== index) theme.switchTab()
+                    }
+                }
+            }
+
+            ButtonGlyph {
+                anchors.verticalCenter: parent.verticalCenter
+                button: "right_shoulder"
+                size: 30 * theme.u
+                opacity: 0.85
+            }
+        }
+
+        Rectangle {
+            visible: tabs.visible
+            readonly property Item target: tabRepeater.count > theme.activeTab ? tabRepeater.itemAt(theme.activeTab) : null
+            x: target ? tabs.x + target.x : 0
+            width: target ? target.width : 0
+            y: tabs.y + tabs.height + 4 * theme.u
+            height: 4 * theme.u
+            radius: height / 2
+            color: htpc.accentColor
+            Behavior on x { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            Behavior on width { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+        }
+
+        Row {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 28 * theme.u
+
+            // The controller in the player's hands, with its own button as the icon.
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                height: 46 * theme.u
+                width: padRow.implicitWidth + 30 * theme.u
+                radius: height / 2
+                color: Qt.rgba(0, 0, 0, 0.28)
+                border.width: 1
+                border.color: Qt.rgba(1, 1, 1, 0.10)
+
+                Row {
+                    id: padRow
+                    anchors.centerIn: parent
+                    spacing: 12 * theme.u
+
+                    ButtonGlyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        button: htpc.controllerName !== "" ? "south" : "dpad"
+                        size: 28 * theme.u
+                    }
+
+                    Column {
+                        anchors.verticalCenter: parent.verticalCenter
+
+                        Text {
+                            text: htpc.controllerName !== "" ? htpc.controllerName : htpc.controllerStatus
+                            color: htpc.textColor
+                            font.pixelSize: 16 * theme.u
+                            font.weight: Font.DemiBold
+                            width: Math.min(implicitWidth, 280 * theme.u)
+                            elide: Text.ElideRight
+                        }
+                        Text {
+                            visible: htpc.controllerName !== ""
+                            text: htpc.controllerStatus
+                            color: htpc.mutedColor
+                            font.pixelSize: 12 * theme.u
+                        }
+                    }
+                }
+            }
+
+            Column {
+                anchors.verticalCenter: parent.verticalCenter
+
+                Text {
+                    anchors.right: parent.right
+                    text: Qt.formatTime(theme.now, "HH:mm")
+                    color: htpc.textColor
+                    font.pixelSize: 34 * theme.u
+                    font.weight: Font.Light
+                }
+                Text {
+                    anchors.right: parent.right
+                    text: theme.now.toLocaleDateString(Qt.locale(), "ddd, d MMM")
+                    color: htpc.mutedColor
+                    font.pixelSize: 13 * theme.u
+                    font.capitalization: Font.AllUppercase
+                    font.letterSpacing: 1.5 * theme.u
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Tab 0: the logo wheel, the stage of covers and the chosen game's card
+    // -------------------------------------------------------------------------
+    Item {
+        id: library0
+        anchors.fill: parent
+        visible: theme.activeTab === 0
+
+        // The logos, as the console's wheel shows them: a strip that turns with the covers.
+        Item {
+            id: reel
+            x: 56 * theme.u
+            width: parent.width - 112 * theme.u
+            y: 128 * theme.u
+            height: 84 * theme.u
+            visible: theme.total > 0
+
+            Repeater {
+                model: 13
+
+                Rectangle {
+                    id: panel
+                    readonly property int k: Math.round(theme.position) - 6 + index
+                    readonly property real angle: (k - theme.position) * 0.30
+                    readonly property real front: Math.cos(angle)
+                    readonly property var game: theme.dependsOn(
+                        [theme.version],
+                        (theme.library && theme.total > 0) ? theme.library.item(theme.line(k)) : ({})
+                    )
+                    readonly property bool chosen: k === theme.cursor
+                        && Math.abs(theme.position - theme.cursor) < 0.5
+                    readonly property bool hasLogo: game.logo !== undefined && game.logo !== ""
+
+                    visible: Math.abs(angle) < Math.PI / 2 * 0.92
+                    z: 10 - Math.abs(angle)
+                    width: reel.height * 1.75 * front
+                    height: reel.height * (chosen ? 0.92 : 0.70) * (0.75 + 0.25 * front)
+                    x: reel.width / 2 + reel.width * 0.47 * Math.sin(angle) - width / 2
+                    y: (reel.height - height) / 2
+                    radius: 10 * theme.u
+                    color: hasLogo ? "#f4f5f7" : Qt.rgba(1, 1, 1, 0.07)
+                    border.width: hasLogo ? 0 : 1
+                    border.color: Qt.rgba(1, 1, 1, 0.12)
+                    opacity: chosen ? 1 : 0.15 + 0.55 * front * front
+                    Behavior on height { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
+
+                    Image {
+                        anchors.fill: parent
+                        anchors.margins: 5 * theme.u
+                        visible: panel.hasLogo
+                        source: visible ? panel.game.logo : ""
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        mipmap: true
+                    }
+                    Text {
+                        anchors.fill: parent
+                        anchors.margins: 6 * theme.u
+                        visible: !panel.hasLogo
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        font.pixelSize: 14 * theme.u
+                        font.weight: Font.DemiBold
+                        color: htpc.textColor
+                        text: panel.game.title !== undefined ? panel.game.title : ""
+                    }
+                    // The chosen logo's marker, pointing at the cover below.
+                    Rectangle {
+                        visible: panel.chosen
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.top: parent.bottom
+                        anchors.topMargin: 6 * theme.u
+                        width: 34 * theme.u
+                        height: 4 * theme.u
+                        radius: height / 2
+                        color: htpc.accentColor
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (panel.k === theme.cursor)
+                                theme.launch()
+                            else
+                                theme.cursor = panel.k
+                        }
+                    }
+                }
+            }
+        }
+
+        // The stage: the chosen cover — or its 3D slide — with its neighbours.
+        Item {
+            id: boxStage
+            anchors.left: parent.left
+            anchors.right: parent.right
+            y: 226 * theme.u
+            height: 520 * theme.u
+
+            // The chosen game's 3D slide from the user's Z-Wheel, when it has one, live in
+            // place of its cover — as the Z-Wheel shows the featured games. Loaded only once
+            // the cursor rests: scrolling through the list must not read and upload a scene
+            // per game passed. Moving on drops the scene at once, so the next game's cover
+            // never sits under the previous game's slide.
+            Timer {
+                id: sceneSettle
+                interval: 350
+                onTriggered: {
+                    const line = theme.line(theme.cursor)
+                    slide.folder = (theme.zwheel && theme.total > 0) ? htpc.zwheelSceneFolder(line) : ""
+                    slide.line = slide.folder !== "" ? line : -1
+                }
+            }
+            function dropScene() {
+                slide.folder = ""
+                slide.line = -1
+                sceneSettle.restart()
+            }
+            Connections {
+                target: theme
+                function onCursorChanged() { boxStage.dropScene() }
+                function onVersionChanged() { boxStage.dropScene() }
+            }
+
+            ZWheelScene {
+                id: slide
+                // The library row whose slide is shown, -1 for none: its cover steps aside.
+                property int line: -1
+                anchors.fill: parent
+                // Over the side covers, as the stage is in front on the console.
+                z: 30
+                model: folder !== "" ? "slidemodel.qxm" : ""
+                animation: folder !== "" ? "slideanim.qxa" : ""
+                pixelRatio: Screen.devicePixelRatio
+                // Hidden the moment the cursor leaves, not one frame later when the
+                // next `advance` clears it: the cover comes back in that same frame.
+                visible: ready && line !== -1
+                opacity: visible ? 1 : 0
+                Behavior on opacity { NumberAnimation { duration: 250 } }
+                onErrorChanged: if (error !== "") console.warn("Z-Wheel slide:", error)
+
+                // Running even without a scene: the call after the folder is dropped is
+                // what takes the old picture off and clears `ready`.
+                FrameAnimation {
+                    running: theme.visible && theme.zwheel
+                    onTriggered: slide.advance(frameTime)
+                }
+            }
+
+            // Three covers: the chosen one and one on each side. Five slots, so the cover
+            // coming in and the one going out can fade during a scroll instead of popping.
+            Repeater {
+                model: 5
+
+                Item {
+                    id: box
+                    readonly property int k: Math.round(theme.position) - 2 + index
+                    readonly property real d: k - theme.position
+                    readonly property real zoom: 1.0 / (1.0 + 0.40 * Math.abs(d))
+                    readonly property real baseHeight: boxStage.height * 0.84
+                    readonly property var game: theme.dependsOn(
+                        [theme.version],
+                        (theme.library && theme.total > 0) ? theme.library.item(theme.line(k)) : ({})
+                    )
+                    readonly property real aspect: coverImg.sourceSize.height > 0
+                        ? coverImg.sourceSize.width / coverImg.sourceSize.height : 0.77
+                    // How far a side cover sits from the centre: out towards the edges, to
+                    // leave the chosen game's 3D slide — wider than a cover — room to move,
+                    // but never so far that a side cover is cut off by the stage.
+                    readonly property real sideWidth: baseHeight / 1.40 * aspect
+                    readonly property real reach: Math.min(baseHeight * 1.18,
+                        boxStage.width / 2 - sideWidth / 2 - 40 * theme.u)
+                    readonly property bool chosen: Math.abs(d) < 0.5
+                    // Its 3D slide is on the stage instead.
+                    readonly property bool staged: chosen && slide.ready && slide.line === theme.line(k)
+
+                    visible: theme.total > 0 && Math.abs(d) < 1.6
+                    z: 20 - Math.abs(d)
+                    height: baseHeight * zoom
+                    width: Math.min(height * aspect, boxStage.width * 0.42)
+                    x: boxStage.width / 2 + reach * (d < 0 ? -1 : 1) * Math.pow(Math.abs(d), 0.82) - width / 2
+                    // Standing on the same floor line, whatever their size.
+                    y: boxStage.height * 0.90 - height
+                    // Full at the centre, dimmer at the sides, gone by 1.6 slots out. Under its
+                    // slide the cover crossfades with the scene's own fade-in.
+                    //
+                    // **No animation of its own.** These items are slots: during a scroll the
+                    // middle one starts showing the next game, and an opacity animating there
+                    // made that game's cover blink out and fade back in.
+                    opacity: (staged ? 1 - slide.opacity : 1)
+                        * (Math.abs(d) <= 1 ? 1.0 - 0.38 * Math.abs(d)
+                           : Math.max(0, 0.62 * (1.6 - Math.abs(d)) / 0.6))
+                    scale: chosen && theme.launching ? 1.18 : 1
+                    Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
+
+                    transform: Rotation {
+                        origin.x: box.width / 2
+                        origin.y: box.height / 2
+                        axis { x: 0; y: 1; z: 0 }
+                        angle: Math.max(-32, Math.min(32, -box.d * 18))
+                    }
+
+                    // The reflection on the floor: the cover upside down, fading in slices —
+                    // a gradient mask would need a graphics effect Qt 6.4 does not have.
+                    Item {
+                        y: box.height + 3 * theme.u
+                        width: box.width
+                        height: box.height * 0.18
+                        opacity: 0.26
+
+                        Repeater {
+                            model: 16
+
+                            Item {
+                                y: index * parent.height / 16
+                                width: parent.width
+                                height: parent.height / 16 + 1
+                                clip: true
+                                opacity: 1 - index / 16
+
+                                Image {
+                                    y: -index * parent.parent.height / 16
+                                    width: box.width
+                                    height: box.height
+                                    source: coverImg.source
+                                    fillMode: Image.PreserveAspectCrop
+                                    smooth: true
+                                    transform: Scale { yScale: -1; origin.y: box.height / 2 }
+                                }
+                            }
+                        }
+                    }
+
+                    // Soft drop shadow.
+                    Rectangle {
+                        x: -6 * theme.u
+                        y: 14 * theme.u * box.zoom
+                        width: parent.width + 12 * theme.u
+                        height: parent.height
+                        radius: 14 * theme.u
+                        color: "#5a000000"
+                    }
+
+                    // The accent's halo behind the chosen cover.
+                    Rectangle {
+                        visible: box.chosen
+                        anchors.fill: parent
+                        anchors.margins: -10 * theme.u
+                        radius: 18 * theme.u
+                        color: htpc.accentGlowColor
+                        opacity: 0.55
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 8 * theme.u
+                        color: htpc.surfaceSolidColor
+                        clip: true
+
+                        Image {
+                            id: coverImg
+                            anchors.fill: parent
+                            source: box.game.cover !== undefined ? box.game.cover : ""
+                            fillMode: Image.PreserveAspectCrop
+                            smooth: !box.game.sharpCover
+                            mipmap: !box.game.sharpCover
+                        }
+
+                        // The gloss of a plastic case.
+                        Rectangle {
+                            anchors.fill: parent
+                            gradient: Gradient {
+                                GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.22) }
+                                GradientStop { position: 0.38; color: Qt.rgba(1, 1, 1, 0.03) }
+                                GradientStop { position: 0.39; color: Qt.rgba(1, 1, 1, 0.0) }
+                                GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.16) }
+                            }
+                        }
+                        // The case's spine, on the left edge.
+                        Rectangle {
+                            width: 5 * theme.u
+                            height: parent.height
+                            color: Qt.rgba(1, 1, 1, 0.16)
+                        }
+                    }
+
+                    // The focus ring, a little away from the cover so it never hides the art.
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: box.chosen ? -6 * theme.u : 0
+                        radius: 12 * theme.u
+                        color: "transparent"
+                        border.width: box.chosen ? 4 * theme.u : 1
+                        border.color: box.chosen ? htpc.accentColor : Qt.rgba(1, 1, 1, 0.12)
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        onClicked: {
+                            if (box.k === theme.cursor)
+                                theme.launch()
+                            else
+                                theme.cursor = box.k
+                        }
+                    }
+                }
+            }
+        }
+
+        // The chosen game's card: title, rating and description, in the corner.
+        Item {
+            id: info
+            visible: theme.total > 0
+            x: 56 * theme.u
+            width: parent.width - 112 * theme.u
+            y: 788 * theme.u
+            height: 170 * theme.u
+
+            Rectangle {
+                id: accentBar
+                width: 6 * theme.u
+                height: titleText.height * 0.78
+                y: titleText.y + titleText.height * 0.11
+                radius: width / 2
+                color: htpc.accentColor
+            }
+
+            Text {
+                id: titleText
+                anchors.left: accentBar.right
+                anchors.leftMargin: 18 * theme.u
+                anchors.right: counter.left
+                anchors.rightMargin: 40 * theme.u
+                text: theme.currentGame.title !== undefined ? theme.currentGame.title : ""
+                color: htpc.textColor
+                font.pixelSize: 50 * theme.u
+                font.weight: Font.Bold
+                elide: Text.ElideRight
+            }
+
+            Row {
+                id: metaRow
+                anchors.left: titleText.left
+                anchors.top: titleText.bottom
+                anchors.topMargin: 10 * theme.u
+                width: titleText.width
+                spacing: 18 * theme.u
+
+                Image {
+                    id: ratingImg
+                    visible: theme.currentGame.rating !== undefined && theme.currentGame.rating !== ""
+                    source: visible ? theme.currentGame.rating : ""
+                    height: 46 * theme.u
+                    width: sourceSize.height > 0 ? height * sourceSize.width / sourceSize.height : height
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    mipmap: true
+                }
+
+                Text {
+                    width: parent.width - (ratingImg.visible ? ratingImg.width + parent.spacing : 0)
+                    text: theme.currentGame.description !== undefined ? theme.currentGame.description : ""
+                    color: htpc.mutedColor
+                    font.pixelSize: 21 * theme.u
+                    lineHeight: 1.15
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 3
+                    elide: Text.ElideRight
+                }
+            }
+
+            // Where the chosen game is in the library.
+            Column {
+                id: counter
+                anchors.right: parent.right
+                anchors.top: titleText.top
+                spacing: 8 * theme.u
+
+                Row {
+                    anchors.right: parent.right
+                    spacing: 6 * theme.u
+
+                    Text {
+                        anchors.baseline: totalText.baseline
+                        text: String(theme.line(theme.cursor) + 1).padStart(String(theme.total).length, "0")
+                        color: htpc.textColor
+                        font.pixelSize: 44 * theme.u
+                        font.weight: Font.Light
+                    }
+                    Text {
+                        id: totalText
+                        text: "/ " + theme.total
+                        color: htpc.mutedColor
+                        font.pixelSize: 22 * theme.u
+                    }
                 }
 
                 Rectangle {
-                    radius: 6
-                    color: htpc.accentSoftColor
-                    Layout.preferredWidth: badgeLbl.implicitWidth + 14
-                    Layout.preferredHeight: 22
+                    anchors.right: parent.right
+                    width: 180 * theme.u
+                    height: 4 * theme.u
+                    radius: height / 2
+                    color: Qt.rgba(1, 1, 1, 0.12)
 
-                    Text {
-                        id: badgeLbl
-                        anchors.centerIn: parent
-                        text: theme.tr("htpc.badge")
+                    Rectangle {
+                        width: Math.max(parent.height, parent.width * (theme.line(theme.cursor) + 1) / Math.max(1, theme.total))
+                        height: parent.height
+                        radius: height / 2
                         color: htpc.accentColor
-                        font.pixelSize: 11
-                        font.bold: true
+                        Behavior on width { NumberAnimation { duration: 180 } }
                     }
                 }
             }
+        }
 
-            // Tab selector pill (L1 / R1)
-            Rectangle {
-                visible: theme.library && theme.library.hasZWheel()
-                radius: 18
-                color: htpc.surfaceColor
-                border.width: 1
-                border.color: htpc.borderColor
-                Layout.preferredHeight: 36
-                Layout.preferredWidth: tabsRow.implicitWidth + 20
+        // No games yet: say so, and where to fix it.
+        Column {
+            visible: theme.total === 0
+            anchors.centerIn: parent
+            spacing: 22 * theme.u
+            width: Math.min(parent.width - 160 * theme.u, 900 * theme.u)
 
-                RowLayout {
-                    id: tabsRow
-                    anchors.centerIn: parent
-                    spacing: 8
+            Text {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                text: theme.library ? theme.library.empty : ""
+                color: htpc.textColor
+                font.pixelSize: 34 * theme.u
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+            }
+            PromptHint {
+                anchors.horizontalCenter: parent.horizontalCenter
+                buttons: ["start"]
+                text: theme.tr("htpc.prompt.settings")
+                size: 34 * theme.u
+                onClicked: if (theme.host) theme.host.openSettings()
+            }
+        }
+    }
 
-                    Text {
-                        text: htpc.promptL1
-                        color: htpc.mutedColor
-                        font.pixelSize: 11
-                        font.bold: true
-                    }
+    // -------------------------------------------------------------------------
+    // Tab 1: the Z-Wheel itself (when installed)
+    // -------------------------------------------------------------------------
+    Item {
+        anchors.fill: parent
+        visible: theme.activeTab === 1
 
-                    Rectangle {
-                        radius: 14
-                        color: theme.activeTab === 0 ? htpc.accentColor : "transparent"
-                        Layout.preferredHeight: 26
-                        Layout.preferredWidth: allTabLbl.implicitWidth + 22
+        Column {
+            anchors.centerIn: parent
+            spacing: 26 * theme.u
 
-                        Text {
-                            id: allTabLbl
-                            anchors.centerIn: parent
-                            text: theme.tr("htpc.tab.all")
-                            color: theme.activeTab === 0 ? htpc.accentTextColor : htpc.mutedColor
-                            font.pixelSize: 13
-                            font.bold: true
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: theme.activeTab = 0
-                        }
-                    }
-
-                    Rectangle {
-                        radius: 14
-                        color: theme.activeTab === 1 ? htpc.accentColor : "transparent"
-                        Layout.preferredHeight: 26
-                        Layout.preferredWidth: zwTabLbl.implicitWidth + 22
-
-                        Text {
-                            id: zwTabLbl
-                            anchors.centerIn: parent
-                            text: theme.tr("htpc.tab.zwheel")
-                            color: theme.activeTab === 1 ? htpc.accentTextColor : htpc.mutedColor
-                            font.pixelSize: 13
-                            font.bold: true
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: theme.activeTab = 1
-                        }
-                    }
-
-                    Text {
-                        text: htpc.promptR1
-                        color: htpc.mutedColor
-                        font.pixelSize: 11
-                        font.bold: true
-                    }
-                }
+            Image {
+                anchors.horizontalCenter: parent.horizontalCenter
+                source: "qrc:/zeebx/zeebx.png"
+                width: 180 * theme.u
+                height: width
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                mipmap: true
+                scale: theme.launching ? 1.25 : 1
+                Behavior on scale { NumberAnimation { duration: 400; easing.type: Easing.InOutCubic } }
             }
 
-            Item { Layout.fillWidth: true }
-
-            // Connected controller pill
-            Rectangle {
-                radius: 16
-                color: htpc.surfaceColor
-                border.width: 1
-                border.color: htpc.borderColor
-                Layout.preferredHeight: 34
-                Layout.preferredWidth: padRow.implicitWidth + 22
-
-                RowLayout {
-                    id: padRow
-                    anchors.centerIn: parent
-                    spacing: 8
-
-                    Rectangle {
-                        width: 8
-                        height: 8
-                        radius: 4
-                        color: "#34d399"
-                    }
-
-                    Text {
-                        text: htpc.controllerStatus
-                        color: htpc.textColor
-                        font.pixelSize: 13
-                        font.bold: true
-                    }
-                }
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Z-Wheel"
+                color: htpc.textColor
+                font.pixelSize: 64 * theme.u
+                font.weight: Font.Bold
             }
 
-            // Settings quick button
             Rectangle {
-                radius: 16
-                color: htpc.surfaceColor
-                border.width: 1
-                border.color: htpc.borderColor
-                Layout.preferredHeight: 34
-                Layout.preferredWidth: cfgBtnLbl.implicitWidth + 24
+                anchors.horizontalCenter: parent.horizontalCenter
+                width: zwPlay.implicitWidth + 56 * theme.u
+                height: 68 * theme.u
+                radius: height / 2
+                color: htpc.accentColor
 
-                Text {
-                    id: cfgBtnLbl
+                PromptHint {
+                    id: zwPlay
                     anchors.centerIn: parent
-                    text: theme.tr("htpc.prompt.settings")
-                    color: htpc.textColor
-                    font.pixelSize: 13
-                    font.bold: true
+                    buttons: ["south"]
+                    text: theme.tr("htpc.prompt.play")
+                    color: htpc.accentTextColor
+                    strong: true
+                    size: 34 * theme.u
                 }
                 MouseArea {
                     anchors.fill: parent
-                    onClicked: if (theme.host) theme.host.openSettings()
-                }
-            }
-
-            Text {
-                text: theme.clockText
-                color: htpc.textColor
-                font.pixelSize: 17
-                font.bold: true
-                font.family: "monospace"
-            }
-        }
-
-        // ---------------------------------------------------------------------
-        // Tab 0: Z-Wheel HD Cylindrical Logo Reel + 3D Perspective Box Stage
-        // ---------------------------------------------------------------------
-        Item {
-            visible: theme.activeTab === 0
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-
-            // Cylindrical logo reel capsule
-            Rectangle {
-                id: reel
-                anchors.top: parent.top
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.leftMargin: 12
-                anchors.rightMargin: 12
-                height: theme.reelHeight
-                radius: height / 2
-                color: htpc.reelBgColor
-                border.width: 1
-                border.color: htpc.borderColor
-                clip: true
-
-                Repeater {
-                    model: 11
-
-                    Rectangle {
-                        id: panel
-                        readonly property int k: Math.round(theme.position) - 5 + index
-                        readonly property real angle: (k - theme.position) * 0.42
-                        readonly property real front: Math.cos(angle)
-                        readonly property var game: theme.dependsOn(
-                            [theme.version],
-                            (theme.library && theme.total > 0) ? theme.library.item(theme.line(k)) : ({})
-                        )
-                        readonly property bool chosen: k === theme.cursor
-                            && Math.abs(theme.position - theme.cursor) < 0.5
-
-                        visible: theme.total > 0 && Math.abs(angle) < Math.PI / 2 * 0.94
-                        z: 10 - Math.abs(angle)
-                        width: Math.max(24, theme.reelHeight * 1.65 * front)
-                        height: theme.reelHeight * (chosen ? 0.80 : 0.70)
-                        x: reel.width / 2 + reel.width * 0.44 * Math.sin(angle) - width / 2
-                        y: (reel.height - height) / 2
-                        radius: 10
-                        color: "#ececec"
-                        opacity: 0.22 + 0.78 * front * front
-                        border.width: chosen ? 3 : 0
-                        border.color: htpc.accentColor
-
-                        Image {
-                            anchors.fill: parent
-                            anchors.margins: 4
-                            visible: panel.game.logo !== undefined && panel.game.logo !== ""
-                            source: visible ? panel.game.logo : ""
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                        }
-                        Text {
-                            anchors.fill: parent
-                            anchors.margins: 6
-                            visible: panel.game.logo === undefined || panel.game.logo === ""
-                            horizontalAlignment: Text.AlignHCenter
-                            verticalAlignment: Text.AlignVCenter
-                            wrapMode: Text.Wrap
-                            elide: Text.ElideRight
-                            font.pixelSize: Math.max(11, Math.round(12 + 3 * panel.front))
-                            font.bold: true
-                            color: "#202428"
-                            text: panel.game.title !== undefined ? panel.game.title : ""
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                if (panel.k === theme.cursor && theme.host)
-                                    theme.host.launchGame(theme.line(theme.cursor))
-                                else
-                                    theme.cursor = panel.k
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Selected game title
-            Text {
-                id: gameTitle
-                anchors.top: reel.bottom
-                anchors.topMargin: 12
-                anchors.left: parent.left
-                anchors.right: parent.right
-                height: 44
-                horizontalAlignment: Text.AlignHCenter
-                verticalAlignment: Text.AlignVCenter
-                elide: Text.ElideRight
-                font.pixelSize: Math.min(34, Math.max(22, Math.round(theme.height * 0.042)))
-                font.bold: true
-                color: htpc.textColor
-                text: theme.total > 0
-                    ? (theme.currentGame.title !== undefined ? theme.currentGame.title : "")
-                    : (theme.library ? theme.library.empty : "")
-            }
-
-            // 3D perspective box art stage
-            Item {
-                id: boxStage
-                anchors.top: gameTitle.bottom
-                anchors.topMargin: 6
-                anchors.bottom: infoCard.top
-                anchors.bottomMargin: 12
-                anchors.left: parent.left
-                anchors.right: parent.right
-                clip: true
-
-                // The chosen game's 3D slide from the user's Z-Wheel, when it has one, live in
-                // place of its cover — as the Z-Wheel shows the featured games. Loaded only once
-                // the cursor rests: scrolling through the list must not read and upload a scene
-                // per game passed. Moving on drops the scene at once, so the next game's cover
-                // never sits under the previous game's slide.
-                Timer {
-                    id: sceneSettle
-                    interval: 350
-                    onTriggered: {
-                        const line = theme.line(theme.cursor)
-                        slide.folder = (theme.zwheel && theme.total > 0) ? htpc.zwheelSceneFolder(line) : ""
-                        slide.line = slide.folder !== "" ? line : -1
-                    }
-                }
-                function dropScene() {
-                    slide.folder = ""
-                    slide.line = -1
-                    sceneSettle.restart()
-                }
-                Connections {
-                    target: theme
-                    function onCursorChanged() { boxStage.dropScene() }
-                    function onVersionChanged() { boxStage.dropScene() }
-                }
-
-                ZWheelScene {
-                    id: slide
-                    // The library row whose slide is shown, -1 for none: its cover steps aside.
-                    property int line: -1
-                    anchors.fill: parent
-                    // Over the side covers, as the stage is in front on the console.
-                    z: 30
-                    model: folder !== "" ? "slidemodel.qxm" : ""
-                    animation: folder !== "" ? "slideanim.qxa" : ""
-                    pixelRatio: Screen.devicePixelRatio
-                    // Hidden the moment the cursor leaves, not one frame later when the
-                    // next `advance` clears it: the cover comes back in that same frame.
-                    visible: ready && line !== -1
-                    opacity: visible ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: 250 } }
-                    onErrorChanged: if (error !== "") console.warn("Z-Wheel slide:", error)
-
-                    // Running even without a scene: the call after the folder is dropped is
-                    // what takes the old picture off and clears `ready`.
-                    FrameAnimation {
-                        running: theme.visible && theme.zwheel
-                        onTriggered: slide.advance(frameTime)
-                    }
-                }
-
-                // Three covers: the chosen one and one on each side. Five slots, so the cover
-                // coming in and the one going out can fade during a scroll instead of popping.
-                Repeater {
-                    model: 5
-
-                    Item {
-                        id: box
-                        readonly property int k: Math.round(theme.position) - 2 + index
-                        readonly property real d: k - theme.position
-                        readonly property real zoom: 1.0 / (1.0 + 0.36 * Math.abs(d))
-                        readonly property real baseHeight: Math.max(120, boxStage.height * 0.90)
-                        readonly property var game: theme.dependsOn(
-                            [theme.version],
-                            (theme.library && theme.total > 0) ? theme.library.item(theme.line(k)) : ({})
-                        )
-                        readonly property real aspect: coverImg.sourceSize.height > 0
-                            ? coverImg.sourceSize.width / coverImg.sourceSize.height : 0.77
-                        // How far a side cover sits from the centre: out towards the edges, to
-                        // leave the chosen game's 3D slide — wider than a cover — room to move,
-                        // but never so far that a side cover is cut off by the stage.
-                        readonly property real sideWidth: baseHeight / 1.36 * aspect
-                        readonly property real reach: Math.min(baseHeight * 1.32,
-                            boxStage.width / 2 - sideWidth / 2 - 12)
-                        readonly property bool chosen: Math.abs(d) < 0.5
-                        // Its 3D slide is on the stage instead.
-                        readonly property bool staged: chosen && slide.ready && slide.line === theme.line(k)
-
-                        visible: theme.total > 0 && Math.abs(d) < 1.6
-                        z: 20 - Math.abs(d)
-                        height: baseHeight * zoom
-                        width: Math.min(height * aspect, boxStage.width * 0.42)
-                        x: boxStage.width / 2 + reach * (d < 0 ? -1 : 1) * Math.pow(Math.abs(d), 0.82) - width / 2
-                        y: (boxStage.height - height) / 2
-                        // Full at the centre, 0.74 at the sides, gone by 1.6 slots out. Under
-                        // its slide the cover crossfades with the scene's own fade-in.
-                        //
-                        // **No animation of its own.** These items are slots: during a scroll the
-                        // middle one starts showing the next game, and an opacity animating there
-                        // made that game's cover blink out and fade back in.
-                        opacity: (staged ? 1 - slide.opacity : 1)
-                            * (Math.abs(d) <= 1 ? 1.0 - 0.26 * Math.abs(d)
-                               : Math.max(0, 0.74 * (1.6 - Math.abs(d)) / 0.6))
-
-                        transform: Rotation {
-                            origin.x: box.width / 2
-                            origin.y: box.height / 2
-                            axis { x: 0; y: 1; z: 0 }
-                            angle: Math.max(-28, Math.min(28, -box.d * 14))
-                        }
-
-                        // Soft drop shadow
-                        Rectangle {
-                            x: -4
-                            y: 10 * box.zoom
-                            width: parent.width + 8
-                            height: parent.height + 6
-                            radius: 12
-                            color: "#66000000"
-                        }
-
-                        // Accent glow halo behind the chosen box
-                        Rectangle {
-                            visible: box.chosen
-                            anchors.fill: parent
-                            anchors.margins: -6
-                            radius: 14
-                            color: htpc.accentGlowColor
-                            opacity: 0.45
-                        }
-
-                        Rectangle {
-                            anchors.fill: parent
-                            radius: 10
-                            color: htpc.surfaceSolidColor
-                            clip: true
-
-                            Image {
-                                id: coverImg
-                                anchors.fill: parent
-                                source: box.game.cover !== undefined ? box.game.cover : ""
-                                fillMode: Image.PreserveAspectCrop
-                                smooth: !box.game.sharpCover
-                                mipmap: !box.game.sharpCover
-                            }
-                        }
-
-                        // Crisp focus border on chosen cover
-                        Rectangle {
-                            anchors.fill: parent
-                            anchors.margins: -3
-                            radius: 12
-                            color: "transparent"
-                            border.width: box.chosen ? 4 : 1
-                            border.color: box.chosen ? htpc.accentColor : htpc.borderColor
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: {
-                                if (box.k === theme.cursor && theme.host)
-                                    theme.host.launchGame(theme.line(theme.cursor))
-                                else
-                                    theme.cursor = box.k
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Bottom Info Card: Rating + Description + Index counter
-            Rectangle {
-                id: infoCard
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: theme.infoHeight
-                radius: 14
-                color: htpc.surfaceColor
-                border.width: 1
-                border.color: htpc.borderColor
-
-                RowLayout {
-                    anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 16
-
-                    Image {
-                        visible: theme.currentGame.rating !== undefined && theme.currentGame.rating !== ""
-                        source: visible ? theme.currentGame.rating : ""
-                        Layout.preferredHeight: Math.min(infoCard.height - 28, 64)
-                        Layout.preferredWidth: Layout.preferredHeight
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                    }
-
-                    Text {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        verticalAlignment: Text.AlignVCenter
-                        wrapMode: Text.Wrap
-                        elide: Text.ElideRight
-                        maximumLineCount: 3
-                        font.pixelSize: 15
-                        color: htpc.textColor
-                        text: theme.currentGame.description !== undefined && theme.currentGame.description !== ""
-                            ? theme.currentGame.description
-                            : (theme.library ? theme.library.count : "")
-                    }
-
-                    Text {
-                        visible: theme.total > 0
-                        text: (theme.line(theme.cursor) + 1) + " / " + theme.total
-                        color: htpc.mutedColor
-                        font.pixelSize: 15
-                        font.bold: true
-                        font.family: "monospace"
-                    }
+                    onClicked: theme.launch()
                 }
             }
         }
+    }
 
-        // ---------------------------------------------------------------------
-        // Tab 1: Z-Wheel System Card (when installed)
-        // ---------------------------------------------------------------------
-        Item {
-            visible: theme.activeTab === 1
-            Layout.fillWidth: true
-            Layout.fillHeight: true
+    // -------------------------------------------------------------------------
+    // Footer: what the buttons do, with the pad's own buttons
+    // -------------------------------------------------------------------------
+    Item {
+        x: 56 * theme.u
+        width: parent.width - 112 * theme.u
+        y: parent.height - 36 * theme.u - height
+        height: 40 * theme.u
 
-            Rectangle {
-                anchors.centerIn: parent
-                width: Math.min(parent.width - 80, 560)
-                height: 280
-                radius: 20
-                color: htpc.surfaceColor
-                border.width: 3
-                border.color: htpc.accentColor
+        Row {
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 40 * theme.u
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: 16
-
-                    Image {
-                        source: "qrc:/zeebx/zeebx.png"
-                        Layout.preferredWidth: 96
-                        Layout.preferredHeight: 96
-                        Layout.alignment: Qt.AlignHCenter
-                        fillMode: Image.PreserveAspectFit
-                        smooth: true
-                    }
-
-                    Text {
-                        text: "Z-Wheel"
-                        color: htpc.textColor
-                        font.pixelSize: 30
-                        font.bold: true
-                        Layout.alignment: Qt.AlignHCenter
-                    }
-
-                    Rectangle {
-                        radius: 12
-                        color: htpc.accentColor
-                        Layout.preferredHeight: 44
-                        Layout.preferredWidth: launchZwLbl.implicitWidth + 44
-                        Layout.alignment: Qt.AlignHCenter
-
-                        Text {
-                            id: launchZwLbl
-                            anchors.centerIn: parent
-                            text: htpc.promptOk + "  ·  " + theme.tr("htpc.prompt.play")
-                            color: htpc.accentTextColor
-                            font.pixelSize: 15
-                            font.bold: true
-                        }
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: if (theme.host) theme.host.launchZWheel()
-                        }
-                    }
-                }
+            PromptHint {
+                buttons: ["south"]
+                text: theme.tr("htpc.prompt.play")
+                strong: true
+                size: 36 * theme.u
+                onClicked: theme.launch()
+            }
+            PromptHint {
+                visible: theme.activeTab === 0 && theme.total > 0
+                buttons: ["north"]
+                text: theme.tr("htpc.prompt.details")
+                size: 36 * theme.u
+                onClicked: theme.handleCommand(7)
+            }
+            PromptHint {
+                buttons: ["start"]
+                text: theme.tr("htpc.prompt.settings")
+                size: 36 * theme.u
+                onClicked: if (theme.host) theme.host.openSettings()
+            }
+            PromptHint {
+                visible: !!(theme.library && theme.library.hasZWheel())
+                buttons: ["select"]
+                text: theme.tr("htpc.prompt.zwheel")
+                size: 36 * theme.u
+                onClicked: theme.handleCommand(11)
             }
         }
 
-        // ---------------------------------------------------------------------
-        // Bottom Controller Prompt Bar
-        // ---------------------------------------------------------------------
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 22
-
-            Repeater {
-                model: [
-                    { glyph: htpc.promptOk, label: theme.tr("htpc.prompt.play"), primary: true, show: true },
-                    { glyph: htpc.promptY, label: theme.tr("htpc.prompt.details"), primary: false, show: theme.activeTab === 0 && theme.total > 0 },
-                    { glyph: htpc.promptStart, label: theme.tr("htpc.prompt.settings"), primary: false, show: true },
-                    { glyph: htpc.promptSelect, label: theme.tr("htpc.prompt.zwheel"), primary: false, show: !!(theme.library && theme.library.hasZWheel()) },
-                ]
-
-                RowLayout {
-                    visible: modelData.show
-                    spacing: 8
-
-                    Rectangle {
-                        radius: 6
-                        color: modelData.primary ? htpc.accentColor : htpc.surfaceSolidColor
-                        border.width: modelData.primary ? 0 : 1
-                        border.color: htpc.borderColor
-                        Layout.preferredHeight: 26
-                        Layout.preferredWidth: Math.max(28, glyphTxt.implicitWidth + 14)
-
-                        Text {
-                            id: glyphTxt
-                            anchors.centerIn: parent
-                            text: modelData.glyph
-                            color: modelData.primary ? htpc.accentTextColor : htpc.textColor
-                            font.pixelSize: 12
-                            font.bold: true
-                        }
-                    }
-
-                    Text {
-                        text: modelData.label
-                        color: htpc.textColor
-                        font.pixelSize: 14
-                        font.bold: modelData.primary
-                    }
-                }
-            }
-
-            Item { Layout.fillWidth: true }
-
-            Text {
-                text: theme.tr("htpc.prompt.quick_menu") + ": " + htpc.promptQuick
-                color: htpc.mutedColor
-                font.pixelSize: 13
-            }
+        PromptHint {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            buttons: htpc.quickButtons
+            text: theme.tr("htpc.prompt.quick_menu")
+            color: htpc.mutedColor
+            size: 30 * theme.u
         }
+    }
+
+    // Starting a game: the screen fades out under the cover coming forward.
+    Rectangle {
+        anchors.fill: parent
+        color: "#000000"
+        opacity: theme.launching ? 1 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 380; easing.type: Easing.InQuad } }
     }
 
     // The Z-Wheel's opening, played once when the theme comes up, on the palette's background.

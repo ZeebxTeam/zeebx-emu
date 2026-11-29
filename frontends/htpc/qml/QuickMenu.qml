@@ -114,18 +114,38 @@ Item {
     function handleCommand(code) {
         if (subview === "main") {
             const count = mainItems().length
-            if (code === 0) menuIndex = (menuIndex - 1 + count) % count
-            else if (code === 1) menuIndex = (menuIndex + 1) % count
-            else if (code === 4) activateMain(menuIndex)
-            else if (code === 5) host.closeQuickMenu()
+            if (code === 0) {
+                menuIndex = (menuIndex - 1 + count) % count
+                HtpcController.playSound("navigate")
+            } else if (code === 1) {
+                menuIndex = (menuIndex + 1) % count
+                HtpcController.playSound("navigate")
+            } else if (code === 4) {
+                // Resuming and leaving make the closing sound themselves.
+                const id = mainItems()[menuIndex].id
+                if (id !== "resume" && id !== "library" && id !== "quit")
+                    HtpcController.playSound("confirm")
+                activateMain(menuIndex)
+            } else if (code === 5) {
+                host.closeQuickMenu()
+            }
         } else {
             // 6 slots in a 3x2 grid
+            if (code === 2 || code === 3 || code === 0 || code === 1)
+                HtpcController.playSound("navigate")
             if (code === 2) slotIndex = (slotIndex + 5) % 6
             else if (code === 3) slotIndex = (slotIndex + 1) % 6
             else if (code === 0 || code === 1) slotIndex = (slotIndex + 3) % 6
-            else if (code === 4) saveSlot(slotIndex)
-            else if (code === 6) loadSlot(slotIndex)
-            else if (code === 5) subview = "main"
+            else if (code === 4) {
+                HtpcController.playSound("confirm")
+                saveSlot(slotIndex)
+            } else if (code === 6) {
+                HtpcController.playSound("confirm")
+                loadSlot(slotIndex)
+            } else if (code === 5) {
+                HtpcController.playSound("back")
+                subview = "main"
+            }
         }
     }
 
@@ -391,16 +411,21 @@ Item {
                 Layout.fillWidth: true
                 spacing: 18
 
-                Text {
-                    text: qm.subview === "main"
-                        ? (HtpcController.promptOk + " " + qm.tr("htpc.prompt.select")
-                           + "    " + HtpcController.promptBack + " " + qm.tr("htpc.quick.resume"))
-                        : (HtpcController.promptOk + " " + qm.tr("htpc.prompt.save")
-                           + "    " + HtpcController.promptX + " " + qm.tr("htpc.prompt.load")
-                           + "    " + HtpcController.promptBack + " " + qm.tr("htpc.prompt.back"))
-                    color: HtpcController.mutedColor
-                    font.pixelSize: 13
-                    font.bold: true
+                PromptHint {
+                    buttons: ["south"]
+                    text: qm.subview === "main" ? qm.tr("htpc.prompt.select") : qm.tr("htpc.prompt.save")
+                    size: 28
+                }
+                PromptHint {
+                    visible: qm.subview !== "main"
+                    buttons: ["west"]
+                    text: qm.tr("htpc.prompt.load")
+                    size: 28
+                }
+                PromptHint {
+                    buttons: ["east"]
+                    text: qm.subview === "main" ? qm.tr("htpc.quick.resume") : qm.tr("htpc.prompt.back")
+                    size: 28
                 }
             }
         }

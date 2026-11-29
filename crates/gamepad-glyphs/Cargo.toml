@@ -1,0 +1,36 @@
+[package]
+name = "gamepad-glyphs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "Button prompt icons that follow the connected controller: detects Xbox, PlayStation, Nintendo, Steam Deck and generic pads, and draws their buttons as self-contained SVG"
+authors = ["ZeebxTeam"]
+repository = "https://github.com/ZeebxTeam/zeebx-emu"
+homepage = "https://github.com/ZeebxTeam/zeebx-emu/tree/development/crates/gamepad-glyphs"
+readme = "README.md"
+keywords = ["gamepad", "controller", "glyphs", "prompts", "icons"]
+categories = ["game-development", "graphics", "multimedia::images"]
+exclude = ["/sheet.png"]
+
+[features]
+default = []
+# Rasterize a glyph to RGBA pixels with `resvg` (pure Rust).
+raster = ["dep:resvg"]
+# `Family::from_gilrs` and the `Button` <-> `gilrs::Button` conversions.
+gilrs = ["dep:gilrs"]
+
+[dependencies]
+resvg = { version = "0.48", default-features = false, optional = true }
+gilrs = { version = "0.11", optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[example]]
+name = "sheet"
+required-features = ["raster"]
+
+[[example]]
+name = "detect"
+required-features = ["gilrs"]

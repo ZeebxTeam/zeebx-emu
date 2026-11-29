@@ -26,6 +26,7 @@ Rectangle {
 
     function handleCommand(code) {
         if (code === 4 && line >= 0) {
+            HtpcController.playSound("launch")
             host.closeDetails()
             host.launchGame(line)
         } else if (code === 5 || code === 7) {
@@ -128,16 +129,17 @@ Rectangle {
                     Rectangle {
                         radius: 10
                         color: HtpcController.accentColor
-                        Layout.preferredHeight: 44
+                        Layout.preferredHeight: 52
                         Layout.preferredWidth: playLbl.implicitWidth + 36
 
-                        Text {
+                        PromptHint {
                             id: playLbl
                             anchors.centerIn: parent
-                            text: HtpcController.promptOk + "  ·  " + modal.tr("htpc.prompt.play")
+                            buttons: ["south"]
+                            text: modal.tr("htpc.prompt.play")
                             color: HtpcController.accentTextColor
-                            font.pixelSize: 15
-                            font.bold: true
+                            strong: true
+                            size: 28
                         }
                         MouseArea {
                             anchors.fill: parent
@@ -153,16 +155,15 @@ Rectangle {
                         color: "transparent"
                         border.width: 1
                         border.color: HtpcController.borderColor
-                        Layout.preferredHeight: 44
+                        Layout.preferredHeight: 52
                         Layout.preferredWidth: closeLbl.implicitWidth + 32
 
-                        Text {
+                        PromptHint {
                             id: closeLbl
                             anchors.centerIn: parent
-                            text: HtpcController.promptBack + "  ·  " + modal.tr("htpc.prompt.back")
-                            color: HtpcController.textColor
-                            font.pixelSize: 14
-                            font.bold: true
+                            buttons: ["east"]
+                            text: modal.tr("htpc.prompt.back")
+                            size: 28
                         }
                         MouseArea {
                             anchors.fill: parent

@@ -8,6 +8,7 @@
 
 mod htpc_bridge;
 mod htpc_input;
+mod ui_audio;
 
 use std::process::ExitCode;
 
@@ -22,7 +23,11 @@ fn main() -> ExitCode {
             println!("zeebx-htpc {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        game => zeebx_qt_core::launch(APP_ID, MAIN_QML, game, false),
+        game => {
+            let code = zeebx_qt_core::launch(APP_ID, MAIN_QML, game, false);
+            htpc_bridge::shutdown_audio();
+            code
+        }
     }
 }
 

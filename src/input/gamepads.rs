@@ -76,6 +76,8 @@ pub struct Gamepads {
     /// When the last event from any controller arrived: the controls tab uses it to say that
     /// nothing is arriving.
     last_event: Option<std::time::Instant>,
+    /// The controller that sent the last button press or stick push. See [`Gamepads::last_used`].
+    last_input: Option<gilrs::GamepadId>,
     /// When `gilrs` last said that a controller connected.
     last_connection: Option<std::time::Instant>,
     /// What the last check of `/dev/input` saw. See [`Gamepads::check_devices`].
@@ -114,6 +116,7 @@ impl Gamepads {
             gilrs: open_gilrs(),
             seen: std::collections::HashSet::new(),
             last_event: None,
+            last_input: None,
             last_connection: None,
             #[cfg(target_os = "linux")]
             devices: None,
@@ -156,6 +159,13 @@ impl Gamepads {
             return;
         };
         let pad = gilrs.gamepad(event.id);
+        match event.event {
+            EventType::ButtonPressed(..) => self.last_input = Some(event.id),
+            EventType::AxisChanged(_, value, _) if value.abs() >= AXIS_THRESHOLD => {
+                self.last_input = Some(event.id)
+            }
+            _ => {}
+        }
         match event.event {
             EventType::Connected => {
                 self.seen.remove(&event.id);
@@ -318,6 +328,25 @@ impl Gamepads {
         Some((name, vendor?, product?, order))
     }
 
+    /// The controller someone is holding: the one that sent the last button press or stick
+    /// push, or, before anyone touched one, the first connected. `None` with no controller.
+    ///
+    /// It is what the HTPC's button prompts follow: with an Xbox pad and a DualSense both
+    /// connected, the prompts are those of the one in the player's hands.
+    pub fn last_used(&self) -> Option<PadInfo> {
+        let gilrs = self.gilrs.as_ref()?;
+        let pad = self
+            .last_input
+            .and_then(|id| gilrs.connected_gamepad(id))
+            .or_else(|| gilrs.gamepads().next().map(|(_, pad)| pad))?;
+        Some(PadInfo {
+            name: pad.name().to_string(),
+            os_name: pad.os_name().to_string(),
+            vendor: pad.vendor_id(),
+            product: pad.product_id(),
+        })
+    }
+
     /// Whether the source is triggered on the player's controller.
     ///
     /// Keyboard sources do not belong here: the window is what knows about the keyboard.
@@ -381,6 +410,19 @@ impl Gamepads {
         }
         None
     }
+}
+
+/// A connected controller, as the system and `gilrs`'s mapping describe it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PadInfo {
+    /// The mapping's name ("Xbox Controller").
+    pub name: String,
+    /// The system's name for the device.
+    pub os_name: String,
+    /// USB vendor ID, when the backend reports it.
+    pub vendor: Option<u16>,
+    /// USB product ID, when the backend reports it.
+    pub product: Option<u16>,
 }
 
 /// Opens `gilrs`, and says in the log what it found — or why it did not open.
@@ -566,6 +608,7 @@ mod tests {
         // A computer without a controller cannot keep the emulator from opening.
         let pads = Gamepads {
             gilrs: None,
+            last_input: None,
             seen: Default::default(),
             last_event: None,
             last_connection: None,
@@ -575,5 +618,6 @@ mod tests {
         assert!(pads.names().is_empty());
         assert!(!pads.is_active(None, 0, &Source::button("South")));
         assert_eq!(pads.first_active(None, 0), None);
+        assert!(pads.last_used().is_none());
     }
 }

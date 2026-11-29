@@ -33,12 +33,15 @@ Rectangle {
         if (code === 0 && count > 0) {
             cursor = (cursor - 1 + count) % count
             listView.positionViewAtIndex(cursor, ListView.Contain)
+            HtpcController.playSound("navigate")
         } else if (code === 1 && count > 0) {
             cursor = (cursor + 1) % count
             listView.positionViewAtIndex(cursor, ListView.Contain)
+            HtpcController.playSound("navigate")
         } else if (code === 4 && count > 0) {
             browser.enter(cursor)
             cursor = 0
+            HtpcController.playSound("confirm")
         } else if (code === 6 || code === 10) {
             // Action X or Start confirms the current folder
             host.closeFolderPicker(browser.currentPath)
@@ -46,6 +49,7 @@ Rectangle {
             // L1 goes up one level
             browser.goUp()
             cursor = 0
+            HtpcController.playSound("back")
         } else if (code === 5) {
             host.closeFolderPicker("")
         }
@@ -116,16 +120,17 @@ Rectangle {
                 Rectangle {
                     radius: 10
                     color: HtpcController.accentColor
-                    Layout.preferredHeight: 44
+                    Layout.preferredHeight: 48
                     Layout.preferredWidth: useBtnLbl.implicitWidth + 28
 
-                    Text {
+                    PromptHint {
                         id: useBtnLbl
                         anchors.centerIn: parent
-                        text: HtpcController.promptX + "  ·  " + picker.tr("htpc.prompt.choose_folder")
+                        buttons: ["west"]
+                        text: picker.tr("htpc.prompt.choose_folder")
                         color: HtpcController.accentTextColor
-                        font.pixelSize: 13
-                        font.bold: true
+                        strong: true
+                        size: 26
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -181,14 +186,29 @@ Rectangle {
                 font.pixelSize: 14
             }
 
-            Text {
-                text: HtpcController.promptOk + " " + picker.tr("htpc.prompt.open_folder")
-                    + "    " + HtpcController.promptX + " " + picker.tr("htpc.prompt.choose_folder")
-                    + "    " + HtpcController.promptL1 + " " + picker.tr("htpc.prompt.parent_folder")
-                    + "    " + HtpcController.promptBack + " " + picker.tr("htpc.prompt.back")
-                color: HtpcController.mutedColor
-                font.pixelSize: 13
-                font.bold: true
+            Row {
+                spacing: 26
+
+                PromptHint {
+                    buttons: ["south"]
+                    text: picker.tr("htpc.prompt.open_folder")
+                    size: 26
+                }
+                PromptHint {
+                    buttons: ["west"]
+                    text: picker.tr("htpc.prompt.choose_folder")
+                    size: 26
+                }
+                PromptHint {
+                    buttons: ["left_shoulder"]
+                    text: picker.tr("htpc.prompt.parent_folder")
+                    size: 26
+                }
+                PromptHint {
+                    buttons: ["east"]
+                    text: picker.tr("htpc.prompt.back")
+                    size: 26
+                }
             }
         }
     }

@@ -14,10 +14,11 @@ ApplicationWindow {
 
     required property string initialGame
 
-    width: 1280
-    height: 720
+    // A snapshot is taken at TV size, whatever the screen (the offscreen one is 800×800).
+    width: HtpcController.snapshotPath() !== "" ? 1920 : 1280
+    height: HtpcController.snapshotPath() !== "" ? 1080 : 720
     visible: true
-    visibility: Window.FullScreen
+    visibility: HtpcController.snapshotPath() !== "" ? Window.Windowed : Window.FullScreen
     color: "#000000"
     title: playing ? ("Zeebx HTPC — " + HtpcController.activeGameTitle) : "Zeebx HTPC"
 
@@ -48,6 +49,8 @@ ApplicationWindow {
     function showToast(text, isError) {
         if (!text || text === "")
             return
+        if (isError)
+            HtpcController.playSound("error")
         toastText = text
         toastError = !!isError
         toastTimer.restart()
@@ -91,6 +94,7 @@ ApplicationWindow {
         HtpcController.refreshActiveGame()
         HtpcController.setPaused(true)
         HtpcController.muteNavigation()
+        HtpcController.playSound("open")
         screen.release()
         quickMenu.reset()
         quickMenuOpen = true
@@ -98,6 +102,7 @@ ApplicationWindow {
 
     function closeQuickMenu() {
         quickMenuOpen = false
+        HtpcController.playSound("back")
         HtpcController.muteNavigation()
         HtpcController.setPaused(false)
     }
@@ -113,6 +118,7 @@ ApplicationWindow {
     }
 
     function openSettings() {
+        HtpcController.playSound("open")
         settingsOpen = true
         detailsOpen = false
         onboardingOpen = false
@@ -121,6 +127,7 @@ ApplicationWindow {
     }
 
     function closeSettings() {
+        HtpcController.playSound("back")
         settingsOpen = false
         HtpcController.muteNavigation()
         if (!HtpcController.hasRomsDir() && library.lines() === 0)
@@ -144,6 +151,7 @@ ApplicationWindow {
     }
 
     function closeDetails() {
+        HtpcController.playSound("back")
         detailsOpen = false
         HtpcController.muteNavigation()
     }
@@ -151,11 +159,13 @@ ApplicationWindow {
     function openFolderPicker() {
         folderBrowser.open(HtpcController.romsDir())
         folderPicker.reset()
+        HtpcController.playSound("open")
         folderPickerOpen = true
         HtpcController.muteNavigation()
     }
 
     function closeFolderPicker(chosenPath) {
+        HtpcController.playSound(chosenPath && chosenPath !== "" ? "confirm" : "back")
         folderPickerOpen = false
         HtpcController.muteNavigation()
         if (chosenPath && chosenPath !== "") {
@@ -210,6 +220,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
+        updateMusic()
         if (initialGame !== "") {
             launcherMode = true
             Qt.callLater(() => {
@@ -222,7 +233,15 @@ ApplicationWindow {
         }
     }
 
+    // The music plays in the library, never over a game, and stops while another window (the
+    // Steam overlay, a launcher) has the focus.
+    function updateMusic() {
+        HtpcController.setMusicActive(!playing && active)
+    }
+    onPlayingChanged: updateMusic()
+
     onActiveChanged: {
+        updateMusic()
         if (!active && playing)
             screen.release()
     }
@@ -260,428 +279,473 @@ ApplicationWindow {
         }
     }
 
+    // `ZEEBX_HTPC_SNAPSHOT=shot.png`: play `ZEEBX_HTPC_SNAPSHOT_SCRIPT`'s commands, one every
+    // 400 ms, then save a picture of the window and quit. The delays leave room for the opening
+    // to be skipped, the covers to load and the animations to settle.
+    Timer {
+        id: snapshot
+        property string path: HtpcController.snapshotPath()
+        property var script: []
+        property int step: -1
+        interval: 400
+        repeat: true
+        running: path !== ""
+        onTriggered: {
+            if (step < 0) {
+                script = HtpcController.snapshotScript()
+                step = 0
+                interval = 1600
+                return
+            }
+            interval = 400
+            if (step < script.length) {
+                root.dispatchCommand(script[step])
+                step += 1
+                return
+            }
+            if (step === script.length) {
+                // One more beat for the last command's animation.
+                step += 1
+                interval = 1200
+                return
+            }
+            stop()
+            stage.grabToImage(result => {
+                result.saveToFile(path)
+                Qt.quit()
+            })
+        }
+    }
+
     Timer {
         id: toastTimer
         interval: 2600
         onTriggered: root.toastText = ""
     }
 
-    // -------------------------------------------------------------------------
-    // Keyboard handler (for HTPCs with keyboards / dev testing / Steam bindings)
-    // -------------------------------------------------------------------------
+    // Every visual layer, in one item: `grabToImage` (the snapshot) can only take a picture of an
+    // item, and the window's own content item is not one.
     Item {
-        id: keyCatcher
+        id: stage
         anchors.fill: parent
-        focus: true
 
-        Keys.onPressed: (event) => {
-            // In-game keys go directly to the emulator, except Escape/F1/M for Quick Menu
-            // and F11 for fullscreen toggle.
-            if (root.playing && !root.quickMenuOpen) {
+        // -------------------------------------------------------------------------
+        // Keyboard handler (for HTPCs with keyboards / dev testing / Steam bindings)
+        // -------------------------------------------------------------------------
+        Item {
+            id: keyCatcher
+            anchors.fill: parent
+            focus: true
+
+            Keys.onPressed: (event) => {
+                // In-game keys go directly to the emulator, except Escape/F1/M for Quick Menu
+                // and F11 for fullscreen toggle.
+                if (root.playing && !root.quickMenuOpen) {
+                    if (event.key === Qt.Key_F11 && !event.isAutoRepeat) {
+                        root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen
+                        event.accepted = true
+                        return
+                    }
+                    if ((event.key === Qt.Key_Escape || event.key === Qt.Key_F1) && !event.isAutoRepeat) {
+                        root.openQuickMenu()
+                        event.accepted = true
+                        return
+                    }
+                    if (screen.isScreenshotShortcut(event.key) && !event.isAutoRepeat) {
+                        screen.screenshot(Qt.formatDateTime(new Date(), "yyyy-MM-dd_HH-mm-ss"))
+                        event.accepted = true
+                        return
+                    }
+                    if (screen.isStateShortcut(event.key, event.modifiers) && !event.isAutoRepeat) {
+                        screen.stateShortcut(event.key, event.modifiers)
+                        event.accepted = true
+                        return
+                    }
+                    if (!event.isAutoRepeat)
+                        screen.key(event.key, true)
+                    event.accepted = true
+                    return
+                }
+
                 if (event.key === Qt.Key_F11 && !event.isAutoRepeat) {
                     root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen
                     event.accepted = true
                     return
                 }
-                if ((event.key === Qt.Key_Escape || event.key === Qt.Key_F1) && !event.isAutoRepeat) {
-                    root.openQuickMenu()
-                    event.accepted = true
-                    return
+
+                // Map keyboard keys to the same HTPC command codes as gamepads.
+                let code = -1
+                switch (event.key) {
+                case Qt.Key_Up: code = 0; break
+                case Qt.Key_Down: code = 1; break
+                case Qt.Key_Left: code = 2; break
+                case Qt.Key_Right: code = 3; break
+                case Qt.Key_Return:
+                case Qt.Key_Enter:
+                case Qt.Key_Space:
+                    if (!event.isAutoRepeat) code = 4
+                    break
+                case Qt.Key_Escape:
+                case Qt.Key_Backspace:
+                    if (!event.isAutoRepeat) code = 5
+                    break
+                case Qt.Key_X:
+                    if (!event.isAutoRepeat) code = 6
+                    break
+                case Qt.Key_Y:
+                case Qt.Key_C:
+                    if (!event.isAutoRepeat) code = 7
+                    break
+                case Qt.Key_Q:
+                case Qt.Key_PageUp:
+                    if (!event.isAutoRepeat) code = 8
+                    break
+                case Qt.Key_E:
+                case Qt.Key_PageDown:
+                    if (!event.isAutoRepeat) code = 9
+                    break
+                case Qt.Key_S:
+                case Qt.Key_Menu:
+                    if (!event.isAutoRepeat) code = 10
+                    break
+                case Qt.Key_Tab:
+                    if (!event.isAutoRepeat) code = 11
+                    break
+                case Qt.Key_M:
+                case Qt.Key_F1:
+                    if (!event.isAutoRepeat) code = 12
+                    break
                 }
-                if (screen.isScreenshotShortcut(event.key) && !event.isAutoRepeat) {
-                    screen.screenshot(Qt.formatDateTime(new Date(), "yyyy-MM-dd_HH-mm-ss"))
+                if (code >= 0) {
+                    root.dispatchCommand(code)
                     event.accepted = true
-                    return
                 }
-                if (screen.isStateShortcut(event.key, event.modifiers) && !event.isAutoRepeat) {
-                    screen.stateShortcut(event.key, event.modifiers)
-                    event.accepted = true
-                    return
-                }
-                if (!event.isAutoRepeat)
-                    screen.key(event.key, true)
-                event.accepted = true
-                return
             }
 
-            if (event.key === Qt.Key_F11 && !event.isAutoRepeat) {
-                root.visibility = root.visibility === Window.FullScreen ? Window.Windowed : Window.FullScreen
-                event.accepted = true
-                return
-            }
-
-            // Map keyboard keys to the same HTPC command codes as gamepads.
-            let code = -1
-            switch (event.key) {
-            case Qt.Key_Up: code = 0; break
-            case Qt.Key_Down: code = 1; break
-            case Qt.Key_Left: code = 2; break
-            case Qt.Key_Right: code = 3; break
-            case Qt.Key_Return:
-            case Qt.Key_Enter:
-            case Qt.Key_Space:
-                if (!event.isAutoRepeat) code = 4
-                break
-            case Qt.Key_Escape:
-            case Qt.Key_Backspace:
-                if (!event.isAutoRepeat) code = 5
-                break
-            case Qt.Key_X:
-                if (!event.isAutoRepeat) code = 6
-                break
-            case Qt.Key_Y:
-            case Qt.Key_C:
-                if (!event.isAutoRepeat) code = 7
-                break
-            case Qt.Key_Q:
-            case Qt.Key_PageUp:
-                if (!event.isAutoRepeat) code = 8
-                break
-            case Qt.Key_E:
-            case Qt.Key_PageDown:
-                if (!event.isAutoRepeat) code = 9
-                break
-            case Qt.Key_S:
-            case Qt.Key_Menu:
-                if (!event.isAutoRepeat) code = 10
-                break
-            case Qt.Key_Tab:
-                if (!event.isAutoRepeat) code = 11
-                break
-            case Qt.Key_M:
-            case Qt.Key_F1:
-                if (!event.isAutoRepeat) code = 12
-                break
-            }
-            if (code >= 0) {
-                root.dispatchCommand(code)
-                event.accepted = true
+            Keys.onReleased: (event) => {
+                if (root.playing && !root.quickMenuOpen && !event.isAutoRepeat) {
+                    screen.key(event.key, false)
+                    event.accepted = true
+                }
             }
         }
 
-        Keys.onReleased: (event) => {
-            if (root.playing && !root.quickMenuOpen && !event.isAutoRepeat) {
-                screen.key(event.key, false)
-                event.accepted = true
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Layer 1: Pluggable HTPC Theme Showcase (Z-Wheel HD by default, or community)
-    // -------------------------------------------------------------------------
-    Item {
-        id: safeFrame
-        anchors.fill: parent
-        anchors.margins: root.safeMargin()
-        visible: !root.playing
-
-        Loader {
-            id: themeLoader
+        // -------------------------------------------------------------------------
+        // Layer 1: Pluggable HTPC Theme Showcase (Z-Wheel HD by default, or community)
+        // -------------------------------------------------------------------------
+        Item {
+            id: safeFrame
             anchors.fill: parent
-            source: HtpcController.themeUrl
+            anchors.margins: root.safeMargin()
+            visible: !root.playing
 
-            onLoaded: {
-                if (!item)
-                    return
-                if (item.hasOwnProperty("library"))
-                    item.library = library
-                if (item.hasOwnProperty("htpc"))
-                    item.htpc = HtpcController
-                if (item.hasOwnProperty("host"))
-                    item.host = root
-            }
+            Loader {
+                id: themeLoader
+                anchors.fill: parent
+                source: HtpcController.themeUrl
 
-            onStatusChanged: {
-                if (status === Loader.Error) {
-                    const failed = HtpcController.themeName
-                    console.warn("HTPC theme failed to load:", source)
-                    if (HtpcController.themeId !== "zwheel-hd") {
-                        HtpcController.fallbackToDefault(failed)
+                onLoaded: {
+                    if (!item)
+                        return
+                    if (item.hasOwnProperty("library"))
+                        item.library = library
+                    if (item.hasOwnProperty("htpc"))
+                        item.htpc = HtpcController
+                    if (item.hasOwnProperty("host"))
+                        item.host = root
+                }
+
+                onStatusChanged: {
+                    if (status === Loader.Error) {
+                        const failed = HtpcController.themeName
+                        console.warn("HTPC theme failed to load:", source)
+                        if (HtpcController.themeId !== "zwheel-hd") {
+                            HtpcController.fallbackToDefault(failed)
+                        }
                     }
                 }
             }
-        }
 
-        Connections {
-            target: HtpcController
-            function onFallbackNoticeChanged() {
-                if (HtpcController.fallbackNotice !== "")
-                    root.showToast(HtpcController.fallbackNotice, true)
+            Connections {
+                target: HtpcController
+                function onFallbackNoticeChanged() {
+                    if (HtpcController.fallbackNotice !== "")
+                        root.showToast(HtpcController.fallbackNotice, true)
+                }
             }
         }
-    }
 
-    // -------------------------------------------------------------------------
-    // Layer 2: Fullscreen Zero-Copy Game Screen
-    // -------------------------------------------------------------------------
-    Item {
-        id: gameLayer
-        anchors.fill: parent
-        visible: root.playing
-
-        GameScreen {
-            id: screen
+        // -------------------------------------------------------------------------
+        // Layer 2: Fullscreen Zero-Copy Game Screen
+        // -------------------------------------------------------------------------
+        Item {
+            id: gameLayer
             anchors.fill: parent
+            visible: root.playing
 
-            onClosed: {
-                root.quickMenuOpen = false
-                root.playing = false
-                HtpcController.muteNavigation()
-                if (root.launcherMode)
-                    Qt.quit()
+            GameScreen {
+                id: screen
+                anchors.fill: parent
+
+                onClosed: {
+                    root.quickMenuOpen = false
+                    root.playing = false
+                    HtpcController.muteNavigation()
+                    if (root.launcherMode)
+                        Qt.quit()
+                }
+
+                onScreenshotSerialChanged: {
+                    if (screenshotText !== "")
+                        root.showToast(screenshotText, screenshotFailed)
+                }
+
+                onStateSerialChanged: {
+                    if (stateText !== "")
+                        root.showToast(stateText, stateFailed)
+                }
             }
 
-            onScreenshotSerialChanged: {
-                if (screenshotText !== "")
-                    root.showToast(screenshotText, screenshotFailed)
+            FrameAnimation {
+                running: root.playing && !root.quickMenuOpen
+                onTriggered: screen.step()
             }
 
-            onStateSerialChanged: {
-                if (stateText !== "")
-                    root.showToast(stateText, stateFailed)
+            // Optional corner metrics (shares `debug.metrics` setting with zeebx-qt)
+            Rectangle {
+                visible: screen.metrics.length > 0 && !root.quickMenuOpen
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: root.safeMargin() + 14
+                radius: 8
+                color: "#b8000000"
+                width: metricsCol.implicitWidth + 20
+                height: metricsCol.implicitHeight + 14
+
+                Column {
+                    id: metricsCol
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Repeater {
+                        model: screen.metrics
+                        Text {
+                            text: modelData
+                            color: "#e6f5ec"
+                            font.pixelSize: 13
+                            font.family: "monospace"
+                        }
+                    }
+                }
+            }
+
+            // Fast-forward / rewind / turbo indicator
+            Rectangle {
+                visible: screen.indicators !== "" && !root.quickMenuOpen
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.margins: root.safeMargin() + 14
+                radius: 8
+                color: "#b8000000"
+                width: indText.implicitWidth + 20
+                height: indText.implicitHeight + 12
+
+                Text {
+                    id: indText
+                    anchors.centerIn: parent
+                    text: screen.indicators
+                    color: HtpcController.accentColor
+                    font.pixelSize: 14
+                    font.bold: true
+                }
+            }
+
+            // Stopped / fatal error banner
+            Rectangle {
+                visible: screen.stopped !== ""
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: root.safeMargin() + 28
+                radius: 10
+                color: "#e01a1212"
+                border.width: 2
+                border.color: HtpcController.errorColor
+                width: Math.min(parent.width - 64, stopText.implicitWidth + 36)
+                height: stopText.implicitHeight + 24
+
+                Text {
+                    id: stopText
+                    anchors.centerIn: parent
+                    width: parent.width - 28
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    text: screen.stopped
+                    color: "#ffffff"
+                    font.pixelSize: 15
+                }
             }
         }
 
-        FrameAnimation {
-            running: root.playing && !root.quickMenuOpen
-            onTriggered: screen.step()
-        }
-
-        // Optional corner metrics (shares `debug.metrics` setting with zeebx-qt)
+        // -------------------------------------------------------------------------
+        // Layer 3: Onboarding (first launch with no ROMs folder configured)
+        // -------------------------------------------------------------------------
         Rectangle {
-            visible: screen.metrics.length > 0 && !root.quickMenuOpen
-            anchors.top: parent.top
-            anchors.right: parent.right
-            anchors.margins: root.safeMargin() + 14
-            radius: 8
-            color: "#b8000000"
-            width: metricsCol.implicitWidth + 20
-            height: metricsCol.implicitHeight + 14
+            visible: root.onboardingOpen && !root.playing && !root.settingsOpen && !root.folderPickerOpen
+            anchors.fill: parent
+            color: "#cc000000"
+            z: 30
 
-            Column {
-                id: metricsCol
+            Rectangle {
                 anchors.centerIn: parent
-                spacing: 2
-                Repeater {
-                    model: screen.metrics
+                width: Math.min(parent.width - 80, 620)
+                height: onboardCol.implicitHeight + 64
+                radius: 18
+                color: HtpcController.surfaceSolidColor
+                border.width: 2
+                border.color: HtpcController.accentColor
+
+                ColumnLayout {
+                    id: onboardCol
+                    anchors.fill: parent
+                    anchors.margins: 32
+                    spacing: 18
+
                     Text {
-                        text: modelData
-                        color: "#e6f5ec"
-                        font.pixelSize: 13
-                        font.family: "monospace"
+                        text: root.tr("htpc.onboarding.title")
+                        color: HtpcController.textColor
+                        font.pixelSize: 28
+                        font.bold: true
+                        Layout.fillWidth: true
+                    }
+
+                    Text {
+                        text: root.tr("htpc.onboarding.body")
+                        color: HtpcController.mutedColor
+                        font.pixelSize: 16
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+
+                    RowLayout {
+                        spacing: 14
+                        Layout.topMargin: 8
+
+                        Rectangle {
+                            radius: 12
+                            color: HtpcController.accentColor
+                            Layout.preferredHeight: 48
+                            Layout.preferredWidth: chooseLbl.implicitWidth + 44
+
+                            PromptHint {
+                                id: chooseLbl
+                                anchors.centerIn: parent
+                                buttons: ["south"]
+                                text: root.tr("htpc.onboarding.choose")
+                                color: HtpcController.accentTextColor
+                                strong: true
+                                size: 28
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: root.openFolderPicker()
+                            }
+                        }
+
+                        Rectangle {
+                            radius: 12
+                            color: "transparent"
+                            border.width: 1
+                            border.color: HtpcController.borderColor
+                            Layout.preferredHeight: 48
+                            Layout.preferredWidth: openSetLbl.implicitWidth + 36
+
+                            PromptHint {
+                                id: openSetLbl
+                                anchors.centerIn: parent
+                                buttons: ["start"]
+                                text: root.tr("htpc.prompt.settings")
+                                size: 28
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onClicked: root.openSettings()
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Fast-forward / rewind / turbo indicator
+        // -------------------------------------------------------------------------
+        // Layer 4: Quick Menu, Settings, Game Details, Folder Picker
+        // -------------------------------------------------------------------------
+        QuickMenu {
+            id: quickMenu
+            anchors.fill: parent
+            visible: root.playing && root.quickMenuOpen
+            z: 40
+            screen: screen
+            host: root
+        }
+
+        HtpcSettings {
+            id: settingsOverlay
+            anchors.fill: parent
+            anchors.margins: root.safeMargin()
+            visible: root.settingsOpen && !root.playing
+            z: 50
+            coreSettings: coreSettings
+            library: library
+            host: root
+        }
+
+        GameDetails {
+            id: detailsOverlay
+            anchors.fill: parent
+            visible: root.detailsOpen && !root.playing && !root.settingsOpen
+            z: 55
+            details: root.selectedDetails
+            line: root.selectedLine
+            host: root
+        }
+
+        FolderPicker {
+            id: folderPicker
+            anchors.fill: parent
+            visible: root.folderPickerOpen
+            z: 60
+            browser: folderBrowser
+            host: root
+        }
+
+        // -------------------------------------------------------------------------
+        // Layer 5: Console-style Toast Banner
+        // -------------------------------------------------------------------------
         Rectangle {
-            visible: screen.indicators !== "" && !root.quickMenuOpen
+            visible: root.toastText !== ""
+            z: 80
             anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.margins: root.safeMargin() + 14
-            radius: 8
-            color: "#b8000000"
-            width: indText.implicitWidth + 20
-            height: indText.implicitHeight + 12
-
-            Text {
-                id: indText
-                anchors.centerIn: parent
-                text: screen.indicators
-                color: HtpcController.accentColor
-                font.pixelSize: 14
-                font.bold: true
-            }
-        }
-
-        // Stopped / fatal error banner
-        Rectangle {
-            visible: screen.stopped !== ""
+            anchors.topMargin: root.safeMargin() + 20
             anchors.horizontalCenter: parent.horizontalCenter
-            anchors.bottom: parent.bottom
-            anchors.bottomMargin: root.safeMargin() + 28
-            radius: 10
-            color: "#e01a1212"
-            border.width: 2
-            border.color: HtpcController.errorColor
-            width: Math.min(parent.width - 64, stopText.implicitWidth + 36)
-            height: stopText.implicitHeight + 24
-
-            Text {
-                id: stopText
-                anchors.centerIn: parent
-                width: parent.width - 28
-                wrapMode: Text.Wrap
-                horizontalAlignment: Text.AlignHCenter
-                text: screen.stopped
-                color: "#ffffff"
-                font.pixelSize: 15
-            }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Layer 3: Onboarding (first launch with no ROMs folder configured)
-    // -------------------------------------------------------------------------
-    Rectangle {
-        visible: root.onboardingOpen && !root.playing && !root.settingsOpen && !root.folderPickerOpen
-        anchors.fill: parent
-        color: "#cc000000"
-        z: 30
-
-        Rectangle {
-            anchors.centerIn: parent
-            width: Math.min(parent.width - 80, 620)
-            height: onboardCol.implicitHeight + 64
-            radius: 18
+            radius: 22
             color: HtpcController.surfaceSolidColor
             border.width: 2
-            border.color: HtpcController.accentColor
+            border.color: root.toastError ? HtpcController.errorColor : HtpcController.accentColor
+            width: Math.min(parent.width - 80, toastLabel.implicitWidth + 44)
+            height: 44
 
-            ColumnLayout {
-                id: onboardCol
-                anchors.fill: parent
-                anchors.margins: 32
-                spacing: 18
-
-                Text {
-                    text: root.tr("htpc.onboarding.title")
-                    color: HtpcController.textColor
-                    font.pixelSize: 28
-                    font.bold: true
-                    Layout.fillWidth: true
-                }
-
-                Text {
-                    text: root.tr("htpc.onboarding.body")
-                    color: HtpcController.mutedColor
-                    font.pixelSize: 16
-                    wrapMode: Text.Wrap
-                    Layout.fillWidth: true
-                }
-
-                RowLayout {
-                    spacing: 14
-                    Layout.topMargin: 8
-
-                    Rectangle {
-                        radius: 12
-                        color: HtpcController.accentColor
-                        Layout.preferredHeight: 48
-                        Layout.preferredWidth: chooseLbl.implicitWidth + 44
-
-                        Text {
-                            id: chooseLbl
-                            anchors.centerIn: parent
-                            text: HtpcController.promptOk + "  ·  " + root.tr("htpc.onboarding.choose")
-                            color: HtpcController.accentTextColor
-                            font.pixelSize: 15
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.openFolderPicker()
-                        }
-                    }
-
-                    Rectangle {
-                        radius: 12
-                        color: "transparent"
-                        border.width: 1
-                        border.color: HtpcController.borderColor
-                        Layout.preferredHeight: 48
-                        Layout.preferredWidth: openSetLbl.implicitWidth + 36
-
-                        Text {
-                            id: openSetLbl
-                            anchors.centerIn: parent
-                            text: HtpcController.promptStart + "  ·  " + root.tr("htpc.prompt.settings")
-                            color: HtpcController.textColor
-                            font.pixelSize: 14
-                            font.bold: true
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: root.openSettings()
-                        }
-                    }
-                }
+            Text {
+                id: toastLabel
+                anchors.centerIn: parent
+                width: parent.width - 28
+                horizontalAlignment: Text.AlignHCenter
+                elide: Text.ElideRight
+                text: root.toastText
+                color: HtpcController.textColor
+                font.pixelSize: 15
+                font.bold: true
             }
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Layer 4: Quick Menu, Settings, Game Details, Folder Picker
-    // -------------------------------------------------------------------------
-    QuickMenu {
-        id: quickMenu
-        anchors.fill: parent
-        visible: root.playing && root.quickMenuOpen
-        z: 40
-        screen: screen
-        host: root
-    }
-
-    HtpcSettings {
-        id: settingsOverlay
-        anchors.fill: parent
-        anchors.margins: root.safeMargin()
-        visible: root.settingsOpen && !root.playing
-        z: 50
-        coreSettings: coreSettings
-        library: library
-        host: root
-    }
-
-    GameDetails {
-        id: detailsOverlay
-        anchors.fill: parent
-        visible: root.detailsOpen && !root.playing && !root.settingsOpen
-        z: 55
-        details: root.selectedDetails
-        line: root.selectedLine
-        host: root
-    }
-
-    FolderPicker {
-        id: folderPicker
-        anchors.fill: parent
-        visible: root.folderPickerOpen
-        z: 60
-        browser: folderBrowser
-        host: root
-    }
-
-    // -------------------------------------------------------------------------
-    // Layer 5: Console-style Toast Banner
-    // -------------------------------------------------------------------------
-    Rectangle {
-        visible: root.toastText !== ""
-        z: 80
-        anchors.top: parent.top
-        anchors.topMargin: root.safeMargin() + 20
-        anchors.horizontalCenter: parent.horizontalCenter
-        radius: 22
-        color: HtpcController.surfaceSolidColor
-        border.width: 2
-        border.color: root.toastError ? HtpcController.errorColor : HtpcController.accentColor
-        width: Math.min(parent.width - 80, toastLabel.implicitWidth + 44)
-        height: 44
-
-        Text {
-            id: toastLabel
-            anchors.centerIn: parent
-            width: parent.width - 28
-            horizontalAlignment: Text.AlignHCenter
-            elide: Text.ElideRight
-            text: root.toastText
-            color: HtpcController.textColor
-            font.pixelSize: 15
-            font.bold: true
         }
     }
 }

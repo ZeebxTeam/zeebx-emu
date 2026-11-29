@@ -246,6 +246,9 @@ fn image(address: &str) -> QImage {
         let image = if address.starts_with("controle/") {
             owned = emu_core.controller_image(address);
             owned.as_ref()
+        } else if address.starts_with("glyph/") {
+            owned = crate::glyphs::image(address);
+            owned.as_ref()
         } else if address.starts_with("slot/") {
             owned = emu_core.slot_image(address);
             owned.as_ref()

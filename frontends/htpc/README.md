@@ -76,6 +76,8 @@ Each theme folder contains a `theme.json` manifest (format `1`) and a QML entry 
 Every theme is loaded inside the host shell (`HtpcMain.qml`) and receives:
 
 - `property var library`: the `Library` model (`lines()`, `item(row)`, `hasZWheel()`, `count`, `empty`, `onModelReset`)
+- `PromptHint { buttons: ["south"]; text: "Play" }` and `ButtonGlyph { button: "start" }` (from `import zeebx.htpc`): the button icons **of the pad in the player's hands** — an Xbox A, a PlayStation ✕, a Nintendo B —, drawn by the [`gamepad-glyphs`](../../crates/gamepad-glyphs) crate. Buttons are positions: `south`, `east`, `west`, `north`, `left_shoulder`, `right_shoulder`, `left_trigger`, `right_trigger`, `start`, `select`, `guide`, `dpad`, `left_stick_click`… `htpc.glyphFamily` is the detected family, `htpc.controllerName` the pad's name and `htpc.quickButtons` the Quick Menu combo's buttons. The text prompts (`promptOk`…) remain for places that need words.
+- `htpc.playSound(cue)`: an interface sound — `move`, `navigate`, `tab`, `confirm`, `back`, `launch`, `open`, `toggle`, `error`. Built-in sounds are synthesized; `htpc.setSound(cue, url)` replaces one with a WAV of the theme's (`Qt.resolvedUrl("move.wav")`), and the host restores the built-in ones when the theme changes. The background music plays in the library on its own.
 - `property var htpc`: the `HtpcController` singleton exposing resolved per-theme colors (`bgColor`, `bgAltColor`, `surfaceColor`, `surfaceSolidColor`, `borderColor`, `textColor`, `mutedColor`, `accentColor`, `accentTextColor`, `accentSoftColor`, `accentGlowColor`, `reelBgColor`, `warningColor`, `errorColor`, `darkTheme`), controller prompts (`promptOk`, `promptBack`, `promptX`, `promptY`, `promptL1`, `promptR1`, `promptStart`, `promptSelect`, `promptQuick`), and `controllerStatus`
 - `property var host`: shell actions (`launchGame(line)`, `launchZWheel()`, `openDetails(line)`, `openSettings()`, `showToast(msg, isError)`)
 - `function handleCommand(code)`: receives unified gamepad/keyboard navigation codes (`0` Up, `1` Down, `2` Left, `3` Right, `4` Confirm, `5` Back, `6` ActionX, `7` ActionY, `8` TabPrev, `9` TabNext, `10` Start, `11` Select)
@@ -114,6 +116,16 @@ See [`qml/themes/zwheel-hd/Main.qml`](qml/themes/zwheel-hd/Main.qml) as the comp
 ### Per-Theme Color Configuration
 
 Color palette and accent choices are stored per HTPC theme under `htpc.theme_colors` in `settings.json`. Each theme can use its own `theme.json` palettes, follow the global Zeebx color theme, or use any palette from `temas/*.json` — plus an optional accent color override.
+
+## Screenshots for themes and docs
+
+`ZEEBX_HTPC_SNAPSHOT=shot.png` opens a 1920×1080 window, plays the command codes in `ZEEBX_HTPC_SNAPSHOT_SCRIPT` (comma-separated, one every 400 ms — `0,3,3` skips the opening and moves right twice), saves the window and quits. It works offscreen:
+
+```bash
+QT_QPA_PLATFORM=offscreen ZEEBX_HTPC_SNAPSHOT=shot.png ZEEBX_HTPC_SNAPSHOT_SCRIPT=0,3 ./target/release/zeebx-htpc
+```
+
+On Windows the offscreen platform has no fonts unless `QT_QPA_FONTDIR=C:/Windows/Fonts` is set.
 
 ## Building & Testing
 

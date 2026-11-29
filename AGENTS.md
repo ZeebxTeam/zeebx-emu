@@ -30,6 +30,11 @@ frontends/
   switch/                 the static `.a` that ROMBundler links
   vita/                   the static `.a` that the Vita's RetroArch links
   vita-standalone/        the VPK that opens on its own, without RetroArch
+  htpc/                   the `zeebx-htpc` binary: 10-foot, gamepad-first, Qt Quick
+  qt-core/                the Qt bridge both Qt frontends share
+crates/
+  gamepad-glyphs/         button prompt icons per controller family; published on crates.io,
+                          MIT OR Apache-2.0 so other projects can use it: keep it Zeebx-free
 tools/              Python scripts: catalog, scan, core installation
 docs/               documentation; `patch-notes/` keeps each version's notes
 assets/             icons, fonts and `lang/` — the built-in languages

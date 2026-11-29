@@ -389,6 +389,12 @@ pub struct HtpcSettings {
     pub overscan_percent: u8,
     /// Play subtle navigation feedback sounds in the HTPC interface.
     pub ui_sounds: bool,
+    /// Volume of those sounds, 0..=100.
+    pub ui_sound_volume: u8,
+    /// Play the background music in the library (never during a game).
+    pub music: bool,
+    /// Volume of the background music, 0..=100.
+    pub music_volume: u8,
 }
 
 impl Default for HtpcSettings {
@@ -396,10 +402,13 @@ impl Default for HtpcSettings {
         Self {
             theme: "zwheel-hd".to_string(),
             theme_colors: std::collections::BTreeMap::new(),
-            prompts: PromptStyle::Xbox,
+            prompts: PromptStyle::Auto,
             quick_menu: QuickMenuCombo::L3R3,
             overscan_percent: 0,
             ui_sounds: true,
+            ui_sound_volume: 70,
+            music: true,
+            music_volume: 35,
         }
     }
 }
@@ -419,7 +428,9 @@ pub struct HtpcThemeColors {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PromptStyle {
+    /// Follow the controller that was used last: its family is detected by `gamepad-glyphs`.
     #[default]
+    Auto,
     Xbox,
     PlayStation,
     Nintendo,
@@ -427,10 +438,17 @@ pub enum PromptStyle {
 }
 
 impl PromptStyle {
-    pub const ALL: [Self; 4] = [Self::Xbox, Self::PlayStation, Self::Nintendo, Self::ZPad];
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Xbox,
+        Self::PlayStation,
+        Self::Nintendo,
+        Self::ZPad,
+    ];
 
     pub fn key_id(self) -> &'static str {
         match self {
+            Self::Auto => "htpc.prompts.auto",
             Self::Xbox => "htpc.prompts.xbox",
             Self::PlayStation => "htpc.prompts.playstation",
             Self::Nintendo => "htpc.prompts.nintendo",
@@ -1305,6 +1323,9 @@ mod tests {
                 quick_menu: QuickMenuCombo::StartSelect,
                 overscan_percent: 2,
                 ui_sounds: false,
+                ui_sound_volume: 40,
+                music: false,
+                music_volume: 80,
             },
         };
         settings.save_to(&path).unwrap();

@@ -7,6 +7,7 @@
 pub mod bridge;
 pub mod dialogs;
 pub mod emu_core;
+pub mod glyphs;
 pub mod library;
 pub mod settings;
 pub mod theme;

@@ -25,6 +25,8 @@ fn qt_htpc_qml() {
                 "qml/HtpcSettings.qml",
                 "qml/FolderPicker.qml",
                 "qml/GameDetails.qml",
+                "qml/ButtonGlyph.qml",
+                "qml/PromptHint.qml",
                 "qml/themes/zwheel-hd/Main.qml",
             ])
             .depend("QtQuick"),

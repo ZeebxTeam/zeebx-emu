@@ -53,6 +53,9 @@ pub mod qobject {
         #[qproperty(QString, prompt_quick, cxx_name = "promptQuick")]
         #[qproperty(i32, overscan_percent, cxx_name = "overscanPercent")]
         #[qproperty(QString, controller_status, cxx_name = "controllerStatus")]
+        #[qproperty(QString, controller_name, cxx_name = "controllerName")]
+        #[qproperty(QString, glyph_family, cxx_name = "glyphFamily")]
+        #[qproperty(QStringList, quick_buttons, cxx_name = "quickButtons")]
         #[qproperty(QString, active_game_title, cxx_name = "activeGameTitle")]
         #[qproperty(QString, active_game_cover, cxx_name = "activeGameCover")]
         #[qproperty(i32, slot_serial, cxx_name = "slotSerial")]
@@ -241,6 +244,73 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "zwheelSceneFolder"]
         fn zwheel_scene_folder(self: &HtpcController, line: i32) -> QString;
+
+        /// `ZEEBX_HTPC_SNAPSHOT`: where to save a picture of the window and quit, empty for a
+        /// normal run. For theme authors and for the documentation's screenshots.
+        #[qinvokable]
+        #[cxx_name = "snapshotPath"]
+        fn snapshot_path(self: &HtpcController) -> QString;
+
+        /// `ZEEBX_HTPC_SNAPSHOT_SCRIPT`: the command codes to dispatch before the snapshot,
+        /// comma-separated (`3,3,7` = right, right, details).
+        #[qinvokable]
+        #[cxx_name = "snapshotScript"]
+        fn snapshot_script(self: &HtpcController) -> QList_i32;
+
+        /// Plays an interface sound: `move`, `navigate`, `tab`, `confirm`, `back`, `launch`,
+        /// `open`, `toggle` or `error`. Silent when the sounds are off.
+        #[qinvokable]
+        #[cxx_name = "playSound"]
+        fn play_sound(self: &HtpcController, name: &QString);
+
+        /// Replaces a sound with a WAV file (a `file://` URL or a path); an empty `url` goes
+        /// back to the built-in one. False when the file could not be read.
+        #[qinvokable]
+        #[cxx_name = "setSound"]
+        fn set_sound(self: &HtpcController, name: &QString, url: &QString) -> bool;
+
+        /// Every sound back to the built-in one: the host calls it when the theme changes.
+        #[qinvokable]
+        #[cxx_name = "resetSounds"]
+        fn reset_sounds(self: &HtpcController);
+
+        /// Whether the background music should be playing now (the library is on screen). It
+        /// still follows the music setting.
+        #[qinvokable]
+        #[cxx_name = "setMusicActive"]
+        fn set_music_active(self: &HtpcController, active: bool);
+
+        #[qinvokable]
+        #[cxx_name = "uiSoundsOn"]
+        fn ui_sounds_on(self: &HtpcController) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "toggleUiSounds"]
+        fn toggle_ui_sounds(self: &HtpcController);
+
+        #[qinvokable]
+        #[cxx_name = "uiSoundVolume"]
+        fn ui_sound_volume(self: &HtpcController) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "setUiSoundVolume"]
+        fn set_ui_sound_volume(self: &HtpcController, percent: i32);
+
+        #[qinvokable]
+        #[cxx_name = "musicOn"]
+        fn music_on(self: &HtpcController) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "toggleMusic"]
+        fn toggle_music(self: &HtpcController);
+
+        #[qinvokable]
+        #[cxx_name = "musicVolume"]
+        fn music_volume(self: &HtpcController) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "setMusicVolume"]
+        fn set_music_volume(self: &HtpcController, percent: i32);
     }
 
     impl cxx_qt::Initialize for HtpcController {}
@@ -278,7 +348,9 @@ use std::time::Instant;
 use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QString, QStringList};
 
+use gamepad_glyphs::{Button, Family};
 use zeebx::input::bindings::Device;
+use zeebx::input::gamepads::PadInfo;
 use zeebx::ui::htpc_themes::{
     self, ACCENT_PRESETS, DEFAULT_THEME_ID, HtpcTheme, PaletteOption, ResolvedColors,
 };
@@ -286,11 +358,17 @@ use zeebx::ui::settings::{PromptStyle, QuickMenuCombo, Scaling};
 use zeebx_qt_core::emu_core;
 
 use crate::htpc_input::{self, HtpcNavigation};
+use crate::ui_audio::{self, Cue, UiAudio};
 
 struct HtpcRuntime {
     themes: Vec<HtpcTheme>,
     navigation: HtpcNavigation,
     last_pad_check: Option<Instant>,
+    /// The interface's sound output, opened on the first sound; `None` without a device.
+    audio: Option<UiAudio>,
+    audio_opened: bool,
+    /// Whether the library asked for the music (it is on screen).
+    music_wanted: bool,
 }
 
 impl HtpcRuntime {
@@ -299,6 +377,9 @@ impl HtpcRuntime {
             themes: htpc_themes::load(&htpc_themes::dirs()),
             navigation: HtpcNavigation::default(),
             last_pad_check: None,
+            audio: None,
+            audio_opened: false,
+            music_wanted: false,
         }
     }
 }
@@ -312,6 +393,47 @@ fn with_htpc<T>(f: impl FnOnce(&mut HtpcRuntime) -> T) -> T {
         let mut guard = cell.borrow_mut();
         f(guard.get_or_insert_with(HtpcRuntime::new))
     })
+}
+
+/// Runs `f` on the sound output, opening it the first time, with the volumes of the settings.
+/// `f`'s second argument is whether the music should be heard now.
+fn with_audio(f: impl FnOnce(&mut UiAudio, bool)) {
+    let (effects, music, music_on) = emu_core::with(|core| {
+        let htpc = &core.settings.htpc;
+        let effects = if htpc.ui_sounds { ui_audio::gain(htpc.ui_sound_volume) } else { 0.0 };
+        (effects, ui_audio::gain(htpc.music_volume), htpc.music)
+    });
+    with_htpc(|rt| {
+        if !rt.audio_opened {
+            rt.audio_opened = true;
+            rt.audio = UiAudio::open();
+        }
+        let play = music_on && rt.music_wanted;
+        if let Some(audio) = &mut rt.audio {
+            audio.set_volumes(effects, music);
+            f(audio, play);
+        }
+    });
+}
+
+/// Closes the interface's sound output. **Before `main` returns**, not in the thread-local's
+/// destructor: that one runs inside `ExitProcess` on Windows, after the system has already ended
+/// the audio thread `cpal` joins when its stream drops — and the join panics.
+pub fn shutdown_audio() {
+    with_htpc(|rt| {
+        rt.audio = None;
+        rt.music_wanted = false;
+    });
+}
+
+/// The theme's own sounds go with it: the next theme starts from the built-in ones. Called before
+/// the new theme's URL is set, because the theme sets its sounds as it loads.
+fn reset_theme_sounds() {
+    with_htpc(|rt| {
+        if let Some(audio) = &rt.audio {
+            audio.reset();
+        }
+    });
 }
 
 fn active_theme_from<'a>(themes: &'a [HtpcTheme], id: &str) -> &'a HtpcTheme {
@@ -330,7 +452,7 @@ struct Snapshot {
     prompts: PromptStyle,
     quick_combo: QuickMenuCombo,
     overscan: i32,
-    controller_status: String,
+    pad: PadState,
 }
 
 fn build_snapshot() -> Snapshot {
@@ -343,22 +465,11 @@ fn build_snapshot() -> Snapshot {
         prompts,
         quick_combo,
         overscan,
-        controller_status,
+        pad,
     ) = emu_core::with(|core| {
         let id = core.settings.htpc.theme.clone();
         let per = core.settings.htpc.theme_colors.get(&id).cloned();
-        let pad_label = core.connected_gamepad_label();
-        let status = if pad_label.is_empty() {
-            core.catalog.get("htpc.status.no_pad").to_string()
-        } else {
-            let dev = match core.port0_device() {
-                Device::Boomerang => "Boomerang",
-                Device::Controller => "Dragon",
-                Device::Keyboard => "Keyboard",
-                Device::ZPad => "Z-Pad",
-            };
-            format!("P1 · {dev}")
-        };
+        let pad = pad_state(core);
         (
             id,
             per,
@@ -368,7 +479,7 @@ fn build_snapshot() -> Snapshot {
             core.settings.htpc.prompts,
             core.settings.htpc.quick_menu,
             core.settings.htpc.overscan_percent.min(8) as i32,
-            status,
+            pad,
         )
     });
 
@@ -388,23 +499,115 @@ fn build_snapshot() -> Snapshot {
             prompts,
             quick_combo,
             overscan,
-            controller_status,
+            pad,
         }
     })
 }
 
-fn prompt_glyphs(style: PromptStyle, combo: QuickMenuCombo) -> [&'static str; 9] {
-    let quick = match combo {
-        QuickMenuCombo::L3R3 => "L3+R3",
-        QuickMenuCombo::StartSelect => "START+SEL",
-        QuickMenuCombo::Guide => "GUIDE",
+/// The pad in the player's hands, as the prompts and the controller pill show it.
+struct PadState {
+    /// "P1 · Dragon", or the "no controller" notice.
+    status: String,
+    /// The controller's name, empty without one.
+    name: String,
+    /// The family of `image://zeebx/glyph/<family>/…`: a `gamepad-glyphs` id, or `zpad`.
+    family: String,
+}
+
+fn pad_state(core: &mut emu_core::Core) -> PadState {
+    core.host_input.gamepads.poll();
+    let pad = core.host_input.gamepads.last_used();
+    let status = match pad {
+        None => core.catalog.get("htpc.status.no_pad").to_string(),
+        Some(_) => {
+            let dev = match core.port0_device() {
+                Device::Boomerang => "Boomerang",
+                Device::Controller => "Dragon",
+                Device::Keyboard => "Keyboard",
+                Device::ZPad => "Z-Pad",
+            };
+            format!("P1 · {dev}")
+        }
     };
-    match style {
-        PromptStyle::Xbox => ["A", "B", "X", "Y", "LB", "RB", "MENU", "VIEW", quick],
-        PromptStyle::PlayStation => ["✕", "○", "□", "△", "L1", "R1", "OPT", "SHARE", quick],
-        PromptStyle::Nintendo => ["B", "A", "Y", "X", "L", "R", "+", "−", quick],
-        PromptStyle::ZPad => ["1", "4", "2", "3", "ZL", "ZR", "START", "HOME", quick],
+    let family = match core.settings.htpc.prompts {
+        // Before any controller is connected, the keyboard user sees the most common layout.
+        PromptStyle::Auto => pad.as_ref().map_or(Family::XboxOne, detect_family).id(),
+        PromptStyle::Xbox => Family::XboxOne.id(),
+        PromptStyle::PlayStation => Family::PlayStation5.id(),
+        PromptStyle::Nintendo => Family::Switch.id(),
+        PromptStyle::ZPad => "zpad",
+    };
+    PadState {
+        status,
+        name: pad.map(|pad| pad.name).unwrap_or_default(),
+        family: family.to_string(),
     }
+}
+
+/// The family of a connected pad.
+///
+/// **Steam Input hides the real pad** behind a virtual Xbox 360 one, which is all the system
+/// reports. On a Steam Deck — Steam sets `SteamDeck=1` there — the real pad is the Deck's own
+/// controls; anywhere else the virtual pad's Xbox layout is the best guess there is.
+fn detect_family(pad: &PadInfo) -> Family {
+    if Family::is_steam_virtual(pad.vendor, pad.product) {
+        return match std::env::var("SteamDeck").as_deref() {
+            Ok("1") => Family::SteamDeck,
+            _ => Family::XboxOne,
+        };
+    }
+    match Family::detect(pad.vendor, pad.product, &pad.os_name) {
+        // The mapping's name sometimes says more than the system's.
+        Family::Generic => Family::detect(pad.vendor, pad.product, &pad.name),
+        family => family,
+    }
+}
+
+/// The buttons that open the Quick Menu.
+fn quick_buttons(combo: QuickMenuCombo) -> Vec<Button> {
+    match combo {
+        QuickMenuCombo::L3R3 => vec![Button::LeftStickClick, Button::RightStickClick],
+        QuickMenuCombo::StartSelect => vec![Button::Start, Button::Select],
+        QuickMenuCombo::Guide => vec![Button::Guide],
+    }
+}
+
+/// The text prompts (`promptOk`… `promptQuick`), for places that show words instead of icons,
+/// and the Quick Menu's buttons.
+fn prompt_texts(family: &str, combo: QuickMenuCombo) -> ([String; 9], Vec<Button>) {
+    let buttons = [
+        Button::South,
+        Button::East,
+        Button::West,
+        Button::North,
+        Button::LeftShoulder,
+        Button::RightShoulder,
+        Button::Start,
+        Button::Select,
+    ];
+    let quick = quick_buttons(combo);
+    // The Z-Pad's numbers, as `glyphs::zpad` in `zeebx-qt-core` draws them.
+    let zpad = |button: Button| match button {
+        Button::South => "1",
+        Button::East => "4",
+        Button::West => "2",
+        Button::North => "3",
+        Button::LeftShoulder => "ZL",
+        Button::RightShoulder => "ZR",
+        Button::Start => "START",
+        Button::Select => "HOME",
+        other => gamepad_glyphs::label(Family::Generic, other),
+    };
+    let label = |button: Button| match Family::from_id(family) {
+        Some(family) => gamepad_glyphs::label(family, button),
+        None => zpad(button),
+    };
+    let mut texts: [String; 9] = Default::default();
+    for (text, button) in texts.iter_mut().zip(buttons) {
+        *text = label(button).to_string();
+    }
+    texts[8] = quick.iter().map(|&b| label(b)).collect::<Vec<_>>().join("+");
+    (texts, quick)
 }
 
 #[derive(Default)]
@@ -439,6 +642,9 @@ pub struct HtpcControllerRust {
     prompt_quick: QString,
     overscan_percent: i32,
     controller_status: QString,
+    controller_name: QString,
+    glyph_family: QString,
+    quick_buttons: QStringList,
     active_game_title: QString,
     active_game_cover: QString,
     slot_serial: i32,
@@ -452,9 +658,24 @@ impl cxx_qt::Initialize for qobject::HtpcController {
 }
 
 impl qobject::HtpcController {
+    fn apply_pad(mut self: Pin<&mut Self>, pad: &PadState) {
+        let status = QString::from(&pad.status);
+        if *self.controller_status() != status {
+            self.as_mut().set_controller_status(status);
+        }
+        let name = QString::from(&pad.name);
+        if *self.controller_name() != name {
+            self.as_mut().set_controller_name(name);
+        }
+        let family = QString::from(&pad.family);
+        if *self.glyph_family() != family {
+            self.as_mut().set_glyph_family(family);
+        }
+    }
+
     fn apply_snapshot(mut self: Pin<&mut Self>) {
         let snap = build_snapshot();
-        let g = prompt_glyphs(snap.prompts, snap.quick_combo);
+        let (g, quick) = prompt_texts(&snap.pad.family, snap.quick_combo);
 
         self.as_mut().set_theme_id(QString::from(&snap.theme_id));
         self.as_mut().set_theme_name(QString::from(&snap.theme_name));
@@ -485,19 +706,23 @@ impl qobject::HtpcController {
             .set_warning_color(QString::from(&snap.colors.warning));
         self.as_mut().set_error_color(QString::from(&snap.colors.error));
 
-        self.as_mut().set_prompt_ok(QString::from(g[0]));
-        self.as_mut().set_prompt_back(QString::from(g[1]));
-        self.as_mut().set_prompt_x(QString::from(g[2]));
-        self.as_mut().set_prompt_y(QString::from(g[3]));
-        self.as_mut().set_prompt_l1(QString::from(g[4]));
-        self.as_mut().set_prompt_r1(QString::from(g[5]));
-        self.as_mut().set_prompt_start(QString::from(g[6]));
-        self.as_mut().set_prompt_select(QString::from(g[7]));
-        self.as_mut().set_prompt_quick(QString::from(g[8]));
+        self.as_mut().set_prompt_ok(QString::from(&g[0]));
+        self.as_mut().set_prompt_back(QString::from(&g[1]));
+        self.as_mut().set_prompt_x(QString::from(&g[2]));
+        self.as_mut().set_prompt_y(QString::from(&g[3]));
+        self.as_mut().set_prompt_l1(QString::from(&g[4]));
+        self.as_mut().set_prompt_r1(QString::from(&g[5]));
+        self.as_mut().set_prompt_start(QString::from(&g[6]));
+        self.as_mut().set_prompt_select(QString::from(&g[7]));
+        self.as_mut().set_prompt_quick(QString::from(&g[8]));
 
         self.as_mut().set_overscan_percent(snap.overscan);
-        self.as_mut()
-            .set_controller_status(QString::from(&snap.controller_status));
+        let mut buttons = QStringList::default();
+        for button in quick {
+            buttons.append(QString::from(button.id()));
+        }
+        self.as_mut().set_quick_buttons(buttons);
+        self.as_mut().apply_pad(&snap.pad);
         let next = self.theme_version().wrapping_add(1);
         self.as_mut().set_theme_version(next);
     }
@@ -524,29 +749,16 @@ impl qobject::HtpcController {
                 due
             });
 
-            let status = if refresh_status {
-                let pad_label = core.connected_gamepad_label();
-                Some(if pad_label.is_empty() {
-                    core.catalog.get("htpc.status.no_pad").to_string()
-                } else {
-                    let dev = match core.port0_device() {
-                        Device::Boomerang => "Boomerang",
-                        Device::Controller => "Dragon",
-                        Device::Keyboard => "Keyboard",
-                        Device::ZPad => "Z-Pad",
-                    };
-                    format!("P1 · {dev}")
-                })
-            } else {
-                None
-            };
+            let status = refresh_status.then(|| pad_state(core));
             (pressed, status)
         });
 
-        if let Some(status) = maybe_status {
-            let next = QString::from(&status);
-            if *self.controller_status() != next {
-                self.as_mut().set_controller_status(next);
+        if let Some(pad) = maybe_status {
+            let family_changed = *self.glyph_family() != QString::from(&pad.family);
+            self.as_mut().apply_pad(&pad);
+            if family_changed {
+                // The labels follow the family: picking up another pad changes them all.
+                self.as_mut().apply_snapshot();
             }
         }
 
@@ -596,6 +808,7 @@ impl qobject::HtpcController {
             core.save_settings_file();
         });
         self.as_mut().set_fallback_notice(QString::default());
+        reset_theme_sounds();
         self.apply_snapshot();
     }
 
@@ -604,6 +817,7 @@ impl qobject::HtpcController {
             rt.themes = htpc_themes::load(&htpc_themes::dirs());
         });
         self.as_mut().set_fallback_notice(QString::default());
+        reset_theme_sounds();
         self.apply_snapshot();
     }
 
@@ -725,6 +939,7 @@ impl qobject::HtpcController {
                 .format("htpc.theme.fallback", &[("theme", &failed)])
         });
         self.as_mut().set_fallback_notice(QString::from(&notice));
+        reset_theme_sounds();
         self.apply_snapshot();
     }
 
@@ -940,6 +1155,99 @@ impl qobject::HtpcController {
 
     pub fn sync_after_global_change(self: Pin<&mut Self>) {
         self.apply_snapshot();
+    }
+
+    pub fn snapshot_path(&self) -> QString {
+        QString::from(&zeebx::config::env_var("ZEEBX_HTPC_SNAPSHOT").unwrap_or_default())
+    }
+
+    pub fn snapshot_script(&self) -> QList<i32> {
+        let script = zeebx::config::env_var("ZEEBX_HTPC_SNAPSHOT_SCRIPT").unwrap_or_default();
+        let codes: Vec<i32> = script
+            .split(',')
+            .filter_map(|code| code.trim().parse().ok())
+            .collect();
+        QList::from(codes)
+    }
+
+    pub fn play_sound(&self, name: &QString) {
+        let Some(cue) = Cue::from_name(&String::from(name)) else {
+            return;
+        };
+        if emu_core::with(|core| core.settings.htpc.ui_sounds) {
+            with_audio(|audio, _| audio.play(cue));
+        }
+    }
+
+    pub fn set_sound(&self, name: &QString, url: &QString) -> bool {
+        let Some(cue) = Cue::from_name(&String::from(name)) else {
+            return false;
+        };
+        let path = ui_audio::local_path(&String::from(url));
+        let mut done = false;
+        with_audio(|audio, _| match audio.replace(cue, path.as_deref()) {
+            Ok(()) => done = true,
+            Err(error) => {
+                zeebx::logging!(zeebx::logging::Level::Warning, "midia", "interface sound: {error}")
+            }
+        });
+        done
+    }
+
+    pub fn reset_sounds(&self) {
+        with_audio(|audio, _| audio.reset());
+    }
+
+    pub fn set_music_active(&self, active: bool) {
+        with_htpc(|rt| rt.music_wanted = active);
+        with_audio(|audio, play| audio.set_music(play));
+    }
+
+    pub fn ui_sounds_on(&self) -> bool {
+        emu_core::with(|core| core.settings.htpc.ui_sounds)
+    }
+
+    pub fn toggle_ui_sounds(&self) {
+        emu_core::with(|core| {
+            core.settings.htpc.ui_sounds = !core.settings.htpc.ui_sounds;
+            core.save_settings_file();
+        });
+    }
+
+    pub fn ui_sound_volume(&self) -> i32 {
+        emu_core::with(|core| i32::from(core.settings.htpc.ui_sound_volume))
+    }
+
+    pub fn set_ui_sound_volume(&self, percent: i32) {
+        emu_core::with(|core| {
+            core.settings.htpc.ui_sound_volume = percent.clamp(0, 100) as u8;
+            core.save_settings_file();
+        });
+        with_audio(|_, _| {});
+    }
+
+    pub fn music_on(&self) -> bool {
+        emu_core::with(|core| core.settings.htpc.music)
+    }
+
+    pub fn toggle_music(&self) {
+        emu_core::with(|core| {
+            core.settings.htpc.music = !core.settings.htpc.music;
+            core.save_settings_file();
+        });
+        with_audio(|audio, play| audio.set_music(play));
+    }
+
+    pub fn music_volume(&self) -> i32 {
+        emu_core::with(|core| i32::from(core.settings.htpc.music_volume))
+    }
+
+    pub fn set_music_volume(&self, percent: i32) {
+        emu_core::with(|core| {
+            core.settings.htpc.music_volume = percent.clamp(0, 100) as u8;
+            core.save_settings_file();
+        });
+        with_audio(|_, _| {});
     }
 }
 

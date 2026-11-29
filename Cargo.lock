@@ -1575,6 +1575,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamepad-glyphs"
+version = "0.1.0"
+dependencies = [
+ "gilrs",
+ "resvg",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5646,10 +5654,13 @@ dependencies = [
 name = "zeebx-htpc"
 version = "0.7.0"
 dependencies = [
+ "cpal",
  "cxx",
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "gamepad-glyphs",
+ "symphonia",
  "winresource",
  "zeebx",
  "zeebx-qt-core",
@@ -5680,6 +5691,7 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "gamepad-glyphs",
  "glow",
  "qt-build-utils",
  "rfd",
