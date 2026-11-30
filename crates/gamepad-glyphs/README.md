@@ -1,5 +1,9 @@
 # gamepad-glyphs
 
+[![crates.io](https://img.shields.io/crates/v/gamepad-glyphs.svg)](https://crates.io/crates/gamepad-glyphs)
+[![docs.rs](https://docs.rs/gamepad-glyphs/badge.svg)](https://docs.rs/gamepad-glyphs)
+[![CI](https://github.com/rebquaker/gamepad-glyphs/actions/workflows/ci.yml/badge.svg)](https://github.com/rebquaker/gamepad-glyphs/actions/workflows/ci.yml)
+
 Button prompt icons that follow the connected controller.
 
 "Press **A**" is wrong on a PlayStation pad, where that button is **✕**, and on a Nintendo pad,
@@ -12,7 +16,7 @@ correct prompt:
 2. **What does that button look like on it?** `glyph` draws any button of any family as a small,
    self-contained SVG; `label` gives the short text (`"A"`, `"✕"`, `"LB"`, `"ZR"`, `"Options"`).
 
-![every glyph of every family](https://raw.githubusercontent.com/ZeebxTeam/zeebx-emu/development/crates/gamepad-glyphs/sheet.png)
+![every glyph of every family](https://raw.githubusercontent.com/rebquaker/gamepad-glyphs/main/sheet.png)
 
 ```rust
 use gamepad_glyphs::{Button, Family, Style, glyph, label};
@@ -66,6 +70,11 @@ Steam sets `SteamDeck=1`, the right answer is `Family::SteamDeck`.
 cargo run -p gamepad-glyphs --example sheet  --features raster -- sheet.png   # every glyph
 cargo run -p gamepad-glyphs --example detect --features gilrs                 # your pads
 ```
+
+## Origin
+
+Built for [Zeebx](https://github.com/ZeebxTeam/zeebx-emu), the Zeebo emulator, where it draws the prompts
+of the TV interface. It is developed there, in `crates/gamepad-glyphs`, and mirrored here.
 
 ## License
 

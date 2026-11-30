@@ -6,12 +6,12 @@ rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 description = "Button prompt icons that follow the connected controller: detects Xbox, PlayStation, Nintendo, Steam Deck and generic pads, and draws their buttons as self-contained SVG"
 authors = ["ZeebxTeam"]
-repository = "https://github.com/ZeebxTeam/zeebx-emu"
-homepage = "https://github.com/ZeebxTeam/zeebx-emu/tree/development/crates/gamepad-glyphs"
+repository = "https://github.com/rebquaker/gamepad-glyphs"
+documentation = "https://docs.rs/gamepad-glyphs"
 readme = "README.md"
 keywords = ["gamepad", "controller", "glyphs", "prompts", "icons"]
 categories = ["game-development", "graphics", "multimedia::images"]
-exclude = ["/sheet.png"]
+exclude = ["/sheet.png", "/.github", "/CHANGELOG.md"]
 
 [features]
 default = []
