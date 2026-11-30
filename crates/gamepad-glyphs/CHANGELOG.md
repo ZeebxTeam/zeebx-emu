@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0
+
+- **License: GPL-2.0-or-later** (was MIT OR Apache-2.0). 0.1.0 carried the wrong license and is
+  yanked. No API changes: moving from 0.1.0 needs nothing but the license being acceptable.
+
 ## 0.1.0
 
 First release.

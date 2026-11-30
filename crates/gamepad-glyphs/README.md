@@ -78,4 +78,9 @@ of the TV interface. It is developed there, in `crates/gamepad-glyphs`, and mirr
 
 ## License
 
-MIT or Apache-2.0, at your option.
+GPL-2.0-or-later: the GNU General Public License, version 2 or (at your option) any later
+version — see [`LICENSE`](LICENSE). A program that uses this crate must be distributed under a
+compatible license (GPLv2 or later, or GPLv3).
+
+Version 0.1.0 was published under MIT OR Apache-2.0 by mistake and is yanked; from 0.2.0 on the
+crate is GPL-2.0-or-later, as the project it comes from.
