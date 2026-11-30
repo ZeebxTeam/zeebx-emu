@@ -13,7 +13,7 @@ fn main() {
 
 /// Builds the `zeebx.htpc` QML module: the HTPC bridge objects (`HtpcController`, `FolderBrowser`),
 /// the fixed 10-foot host shell (`HtpcMain.qml`, `QuickMenu.qml`, `HtpcSettings.qml`,
-/// `FolderPicker.qml`, `GameDetails.qml`) and the built-in `zwheel-hd` default theme.
+/// `FolderPicker.qml`, `GameDetails.qml`) and the built-in `xwheel` default theme.
 fn qt_htpc_qml() {
     use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
@@ -28,7 +28,7 @@ fn qt_htpc_qml() {
                 "qml/ButtonGlyph.qml",
                 "qml/PromptHint.qml",
                 "qml/ControllerPanel.qml",
-                "qml/themes/zwheel-hd/Main.qml",
+                "qml/themes/xwheel/Main.qml",
             ])
             .depend("QtQuick"),
     )

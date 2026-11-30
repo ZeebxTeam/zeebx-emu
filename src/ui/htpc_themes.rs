@@ -8,7 +8,7 @@
 //! Discovery follows the same search order as [`crate::ui::themes::dirs`]:
 //!
 //! ```text
-//! <builtin>                         zwheel-hd (always available, fallback on error)
+//! <builtin>                         xwheel (always available, fallback on error)
 //! <executable folder>/htpc-themes/  portable installation
 //! <config>/htpc-themes/             user / community themes
 //! ```
@@ -26,7 +26,10 @@ use crate::ui::settings::HtpcThemeColors;
 use crate::ui::themes::{Color, Theme};
 
 /// The built-in HTPC theme id, always present and used as fallback if an external theme fails.
-pub const DEFAULT_THEME_ID: &str = "zwheel-hd";
+pub const DEFAULT_THEME_ID: &str = "xwheel";
+/// The built-in theme's id before it was renamed X-Wheel. A settings file that still names it is
+/// read as [`DEFAULT_THEME_ID`]: see `Settings::adopt_legacy_htpc_theme`.
+pub const LEGACY_DEFAULT_THEME_ID: &str = "zwheel-hd";
 
 /// Special palette key meaning "follow the global Zeebx color theme (`settings.theme`)".
 pub const GLOBAL_PALETTE_KEY: &str = "global";
@@ -37,8 +40,8 @@ pub const THEME_DEFAULT_PALETTE_KEY: &str = "";
 /// The manifest format version this reader understands.
 const FORMAT: u32 = 1;
 
-/// QRC entry URL for the built-in Z-Wheel HD theme.
-pub const BUILTIN_ZWHEEL_HD_URL: &str = "qrc:/qt/qml/zeebx/htpc/qml/themes/zwheel-hd/Main.qml";
+/// QRC entry URL for the built-in X-Wheel theme.
+pub const BUILTIN_XWHEEL_URL: &str = "qrc:/qt/qml/zeebx/htpc/qml/themes/xwheel/Main.qml";
 
 /// Built-in accent presets offered in the HTPC Appearance settings for quick gamepad selection.
 pub const ACCENT_PRESETS: [(&str, &str); 9] = [
@@ -248,31 +251,31 @@ pub fn file_url(path: &Path) -> String {
     }
 }
 
-/// The built-in Z-Wheel HD theme, which also declares a "Zeebo Classic" light/white preset
+/// The built-in X-Wheel theme, which also declares a "Zeebo Classic" light/white preset
 /// alongside all standard Zeebx color palettes.
-pub fn builtin_zwheel_hd() -> HtpcTheme {
+pub fn builtin_xwheel() -> HtpcTheme {
     let mut names = BTreeMap::new();
-    names.insert("pt-BR".into(), "Z-Wheel HD".into());
-    names.insert("en".into(), "Z-Wheel HD".into());
-    names.insert("es".into(), "Z-Wheel HD".into());
-    names.insert("es-MX".into(), "Z-Wheel HD".into());
+    names.insert("pt-BR".into(), "X-Wheel".into());
+    names.insert("en".into(), "X-Wheel".into());
+    names.insert("es".into(), "X-Wheel".into());
+    names.insert("es-MX".into(), "X-Wheel".into());
 
     let mut descriptions = BTreeMap::new();
     descriptions.insert(
         "pt-BR".into(),
-        "Vitrine em alta definição inspirada na Z-Wheel do Zeebo, com carrossel de logos e caixas em perspectiva.".into(),
+        "Vitrine em alta definição com uma roda de jogos que gira a cada título, faixa de ícones e caixas em perspectiva.".into(),
     );
     descriptions.insert(
         "en".into(),
-        "High-definition showcase inspired by the Zeebo Z-Wheel, with a cylindrical logo reel and perspective box stage.".into(),
+        "High-definition showcase with a game wheel that turns one notch per title, an icon reel and a perspective box stage.".into(),
     );
     descriptions.insert(
         "es".into(),
-        "Vitrina en alta definición inspirada en la Z-Wheel de Zeebo, con carrusel de logos y cajas en perspectiva.".into(),
+        "Vitrina en alta definición con una rueda de juegos que gira con cada título, cinta de íconos y cajas en perspectiva.".into(),
     );
     descriptions.insert(
         "es-MX".into(),
-        "Vitrina en alta definición inspirada en la Z-Wheel de Zeebo, con carrusel de logos y cajas en perspectiva.".into(),
+        "Vitrina en alta definición con una rueda de juegos que gira con cada título, cinta de íconos y cajas en perspectiva.".into(),
     );
 
     let mut classic_names = BTreeMap::new();
@@ -302,7 +305,7 @@ pub fn builtin_zwheel_hd() -> HtpcTheme {
         descriptions,
         author: "ZeebxTeam".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        entry_url: BUILTIN_ZWHEEL_HD_URL.into(),
+        entry_url: BUILTIN_XWHEEL_URL.into(),
         root_dir: None,
         builtin: true,
         default_palette: Some("laranja".into()),
@@ -396,7 +399,7 @@ pub fn read_theme_dir(dir: &Path) -> Result<HtpcTheme, String> {
 /// An external folder with the same id as a built-in theme replaces it (allowing customization),
 /// while invalid folders are logged and skipped without preventing startup.
 pub fn load(dirs: &[PathBuf]) -> Vec<HtpcTheme> {
-    let mut themes = vec![builtin_zwheel_hd()];
+    let mut themes = vec![builtin_xwheel()];
     let mut external: BTreeMap<String, HtpcTheme> = BTreeMap::new();
 
     for dir in dirs {
@@ -660,12 +663,12 @@ mod tests {
     }
 
     #[test]
-    fn builtin_zwheel_hd_is_always_loaded() {
+    fn builtin_xwheel_is_always_loaded() {
         let loaded = load(&[]);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].id, DEFAULT_THEME_ID);
         assert!(loaded[0].builtin);
-        assert_eq!(loaded[0].name("pt-BR"), "Z-Wheel HD");
+        assert_eq!(loaded[0].name("pt-BR"), "X-Wheel");
         assert_eq!(loaded[0].default_palette.as_deref(), Some("laranja"));
         assert!(loaded[0].palettes.iter().any(|p| p.key_id == "zeebo_classic"));
     }
@@ -750,7 +753,7 @@ mod tests {
     #[test]
     fn per_theme_palette_can_follow_global_or_pick_builtin_classic() {
         let zeebx_themes = themes::load(&[]);
-        let zwheel = builtin_zwheel_hd();
+        let zwheel = builtin_xwheel();
 
         let classic_cfg = HtpcThemeColors {
             palette: Some("zeebo_classic".into()),

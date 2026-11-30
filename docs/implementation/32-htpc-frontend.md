@@ -31,15 +31,15 @@ properties:
 zero-copy `GameScreen`, in-game `QuickMenu`, 100% gamepad `HtpcSettings`, in-app `FolderPicker`
 (replacing `rfd`), and automatic fallback recovery.
 
-The showcase itself is loaded through a `Loader` from either the built-in **`zwheel-hd`** theme
-(`qml/themes/zwheel-hd/Main.qml`) or any valid folder under:
+The showcase itself is loaded through a `Loader` from either the built-in **`xwheel`** theme (X-Wheel,
+`qml/themes/xwheel/Main.qml`; design system in `ui/design-system/xwheel/`) or any valid folder under:
 
 ```text
 <executable folder>/htpc-themes/<id>/theme.json
 <config>/htpc-themes/<id>/theme.json
 ```
 
-If an external community theme fails to parse or load, `HtpcMain.qml` falls back to `zwheel-hd`
+If an external community theme fails to parse or load, `HtpcMain.qml` falls back to `xwheel`
 and displays a toast notice so the user can never be locked out.
 
 ## Per-theme color configuration
@@ -47,7 +47,7 @@ and displays a toast notice so the user can never be locked out.
 Color settings are stored per HTPC theme under `htpc.theme_colors.<theme_id>` (`palette` and
 optional `accent`). Each HTPC theme can use:
 
-- its own palettes declared in `theme.json` (e.g. `zwheel-hd`'s built-in `zeebo_classic`),
+- its own palettes declared in `theme.json` (e.g. `xwheel`'s built-in `zeebo_classic`),
 - the global Zeebx color theme (`settings.theme`), or
 - any color theme from `temas/*.json` (factory or user-provided),
 
@@ -75,7 +75,7 @@ The 3D scenes (`.qxm` models, `.qxa` animations, `.qxt` textures) are listed per
 `GameEntry::scene` and drawn by `ZWheelScene`, a `FrameItem` like `GameScreen`: the scene is read
 with `video::qx`, drawn by its `SceneRenderer` in the offscreen GL context the game rasterizer uses
 (created on demand if no game opened yet), and handed to Qt Quick as a premultiplied texture over
-whatever is behind the item. Like the Z-Wheel, the Z-Wheel HD theme shows a featured game's slide
+whatever is behind the item. Like the Z-Wheel, the X-Wheel theme shows a featured game's slide
 **instead of** its cover. The format and what is still unknown — camera, lighting, frame rate —
 are in [33-qx-formats.md](33-qx-formats.md).
 
@@ -137,3 +137,11 @@ under the same button and axis names, so ports, bindings, capture and the HTPC s
 other pad. The report layouts read are the DualSense's (USB `0x01`, Bluetooth `0x31`) and the
 DUALSHOCK 4's (USB `0x01`, Bluetooth `0x11`, and the DualSense's own Bluetooth `0x01` before
 anything switches it to the full mode). Motion, touchpad, lights and rumble are not read or sent.
+
+## X-Wheel, not Z-Wheel HD
+
+The built-in theme was first called Z-Wheel HD. It became **X-Wheel** (id `xwheel`) so it reads
+as Zeebx's own design rather than a copy of TecToy's interface; what it still takes from the user's
+Z-Wheel package (the stage backdrop, the opening, the 3D slides) is optional and named as such.
+A settings file with the old id `zwheel-hd` is read as `xwheel`, colors included
+(`Settings::adopt_legacy_htpc_theme`).

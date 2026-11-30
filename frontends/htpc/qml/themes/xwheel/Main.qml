@@ -4,7 +4,7 @@ import QtQuick.Window
 import zeebx
 import zeebx.htpc
 
-// Built-in default HTPC theme: Z-Wheel HD.
+// Built-in default HTPC theme: X-Wheel. Its design system is in `ui/design-system/xwheel/`.
 //
 // Also serves as the reference implementation of the Zeebx HTPC community theme contract:
 // receives `library`, `htpc` (HtpcController) and `host` (HtpcMain), reads all colors from

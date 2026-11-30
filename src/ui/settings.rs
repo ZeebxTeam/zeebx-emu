@@ -376,7 +376,7 @@ pub struct Settings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HtpcSettings {
-    /// Active HTPC theme key (`"zwheel-hd"` by default, or the folder name of an external theme in
+    /// Active HTPC theme key (`"xwheel"` by default, or the folder name of an external theme in
     /// `htpc-themes/`).
     pub theme: String,
     /// Per-theme color overrides, keyed by HTPC theme id.
@@ -404,7 +404,7 @@ pub struct HtpcSettings {
 impl Default for HtpcSettings {
     fn default() -> Self {
         Self {
-            theme: "zwheel-hd".to_string(),
+            theme: crate::ui::htpc_themes::DEFAULT_THEME_ID.to_string(),
             theme_colors: std::collections::BTreeMap::new(),
             prompts: PromptStyle::Auto,
             quick_menu: QuickMenuCombo::L3R3,
@@ -1079,10 +1079,24 @@ impl Settings {
         // default of a new field is not always empty.
         settings.controls.adopt();
         settings.adopt_legacy_limit();
+        settings.adopt_legacy_htpc_theme();
         if let Some(json_text) = &json_text {
             settings.adopt_new_shortcuts(json_text, path);
         }
         settings
+    }
+
+    /// The built-in HTPC theme was called `zwheel-hd` before it became X-Wheel: a file that names
+    /// it gets the new id, and its colors move with it. Without this, the theme would still open —
+    /// an unknown id falls back to the built-in one — but its palette and accent would be lost.
+    fn adopt_legacy_htpc_theme(&mut self) {
+        use crate::ui::htpc_themes::{DEFAULT_THEME_ID, LEGACY_DEFAULT_THEME_ID};
+        if self.htpc.theme == LEGACY_DEFAULT_THEME_ID {
+            self.htpc.theme = DEFAULT_THEME_ID.to_string();
+        }
+        if let Some(colors) = self.htpc.theme_colors.remove(LEGACY_DEFAULT_THEME_ID) {
+            self.htpc.theme_colors.entry(DEFAULT_THEME_ID.to_string()).or_insert(colors);
+        }
     }
 
     /// A new shortcut arrives without a key for anyone who already uses its default key on a
@@ -1314,9 +1328,9 @@ mod tests {
             updates: Updates { on_launch: false, channel: UpdateChannel::Nightly },
             notice_dismissed_in_version: Some("0.1.0".into()),
             htpc: HtpcSettings {
-                theme: "zwheel-hd".into(),
+                theme: "xwheel".into(),
                 theme_colors: [(
-                    "zwheel-hd".to_string(),
+                    "xwheel".to_string(),
                     HtpcThemeColors {
                         palette: Some("azul".into()),
                         accent: Some("#e8531e".into()),
@@ -1336,6 +1350,27 @@ mod tests {
         settings.save_to(&path).unwrap();
 
         assert_eq!(Settings::load_from(&path), settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file from before X-Wheel names its old id: it gets the new one, colors included.
+    #[test]
+    fn the_old_htpc_theme_id_becomes_xwheel() {
+        let dir = std::env::temp_dir().join(format!("zeebx-htpc-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r##"{ "htpc": { "theme": "zwheel-hd", "theme_colors": { "zwheel-hd": { "accent": "#22c55e" } } } }"##,
+        )
+        .unwrap();
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.htpc.theme, "xwheel");
+        assert_eq!(settings.htpc.theme_colors["xwheel"].accent.as_deref(), Some("#22c55e"));
+        assert!(!settings.htpc.theme_colors.contains_key("zwheel-hd"));
+        // A community theme keeps its id.
+        std::fs::write(&path, r#"{ "htpc": { "theme": "minimal-grid" } }"#).unwrap();
+        assert_eq!(Settings::load_from(&path).htpc.theme, "minimal-grid");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

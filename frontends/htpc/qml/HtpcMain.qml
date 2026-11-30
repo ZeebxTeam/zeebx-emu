@@ -7,7 +7,7 @@ import zeebx
 import zeebx.htpc
 
 // Fixed HTPC host shell: single fullscreen window (Gamescope/Steam Big Picture safe),
-// zero-copy GameScreen, pluggable theme Loader with automatic fallback to Z-Wheel HD,
+// zero-copy GameScreen, pluggable theme Loader with automatic fallback to X-Wheel,
 // Quick Menu overlay, gamepad-only Settings, Folder Picker and Game Details.
 ApplicationWindow {
     id: root
@@ -508,7 +508,7 @@ ApplicationWindow {
         }
 
         // -------------------------------------------------------------------------
-        // Layer 1: Pluggable HTPC Theme Showcase (Z-Wheel HD by default, or community)
+        // Layer 1: Pluggable HTPC Theme Showcase (X-Wheel by default, or community)
         // -------------------------------------------------------------------------
         Item {
             id: safeFrame
@@ -536,7 +536,7 @@ ApplicationWindow {
                     if (status === Loader.Error) {
                         const failed = HtpcController.themeName
                         console.warn("HTPC theme failed to load:", source)
-                        if (HtpcController.themeId !== "zwheel-hd") {
+                        if (HtpcController.themeId !== "xwheel") {
                             HtpcController.fallbackToDefault(failed)
                         }
                     }

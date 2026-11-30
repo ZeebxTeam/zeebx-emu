@@ -555,5 +555,5 @@
   "htpc.status.no_pad": "Keyboard",
   "htpc.tab.all": "All",
   "htpc.tab.zwheel": "Z-Wheel",
-  "htpc.theme.fallback": "Theme \"{theme}\" failed to load — using Z-Wheel HD."
+  "htpc.theme.fallback": "Theme \"{theme}\" failed to load — using X-Wheel."
 }

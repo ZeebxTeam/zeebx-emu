@@ -32,7 +32,7 @@ Any standard controller (Xbox, PlayStation, Nintendo, Steam Input) navigates the
 
 ## Community HTPC Themes (`htpc-themes/`)
 
-The built-in default theme is **Z-Wheel HD**. Extra themes (official or community-made) are discovered automatically in:
+The built-in default theme is **X-Wheel** (its design system: [`ui/design-system/xwheel`](../../ui/design-system/xwheel/README.md)). Extra themes (official or community-made) are discovered automatically in:
 
 ```text
 <executable folder>/htpc-themes/<theme-id>/    # portable install
@@ -91,7 +91,7 @@ Zeebx ships **none** of the Z-Wheel's files. When a Z-Wheel is set in the settin
 - `htpc.zwheelGameAsset(line, name)`: a file in the Z-Wheel's folder for the game at library row `line`: `"boxartlg.jpg"`, `"boxart.bmp"`, `"rating.jpg"`, `"description_pt.txt"`
 - `htpc.zwheelSceneAsset(line, name)`: a file in the game's 3D stage scene, for the featured games that have one: `"slidemodel.qxm"`, `"slideanim.qxa"`, `"slidebanner.qxt"`
 
-Each returns an empty string when the file (or the Z-Wheel) is not there, and names ignore case, as on the console. A theme must always have a fallback for the empty case. The built-in Z-Wheel HD theme uses the stage backdrop behind the wheel and plays the opening once on start (any button skips it).
+Each returns an empty string when the file (or the Z-Wheel) is not there, and names ignore case, as on the console. A theme must always have a fallback for the empty case. The built-in X-Wheel theme uses the stage backdrop behind the wheel and plays the opening once on start (any button skips it).
 
 - `htpc.zwheelSceneFolder(line)`: the game's stage scene folder, for a `ZWheelScene`; empty when it has none
 
@@ -111,7 +111,7 @@ ZWheelScene {
 
 Properties: `fps` (30), `playing`, `yaw`/`pitch` in degrees and `zoom` (1 = framed whole) for the camera; read-only `ready`, `frames` and `error`. Keep calling `advance(seconds)` after clearing `model`: that call is what takes the old picture off. The camera and the lighting are Zeebx's own for now, not yet the Z-Wheel's — see `docs/implementation/33-qx-formats.md`.
 
-See [`qml/themes/zwheel-hd/Main.qml`](qml/themes/zwheel-hd/Main.qml) as the complete reference implementation. If an external theme fails to load, `zeebx-htpc` automatically falls back to `zwheel-hd` so the user is never locked out.
+See [`qml/themes/xwheel/Main.qml`](qml/themes/xwheel/Main.qml) as the complete reference implementation. If an external theme fails to load, `zeebx-htpc` automatically falls back to `xwheel` so the user is never locked out.
 
 ### Per-Theme Color Configuration
 

@@ -555,5 +555,5 @@
   "htpc.status.no_pad": "Teclado",
   "htpc.tab.all": "Todos",
   "htpc.tab.zwheel": "Z-Wheel",
-  "htpc.theme.fallback": "Error al cargar el tema \"{theme}\" — usando Z-Wheel HD."
+  "htpc.theme.fallback": "Error al cargar el tema \"{theme}\" — usando X-Wheel."
 }

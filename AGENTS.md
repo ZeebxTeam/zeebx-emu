@@ -37,6 +37,8 @@ crates/
                           MIT OR Apache-2.0 so other projects can use it: keep it Zeebx-free
 tools/              Python scripts: catalog, scan, core installation
 docs/               documentation; `patch-notes/` keeps each version's notes
+ui/design-system/    design systems: `xwheel/`, the HTPC's built-in theme (tokens, components,
+                    motion, sound) — keep it in step with the QML it describes
 assets/             icons, fonts and `lang/` — the built-in languages
 ```
 
