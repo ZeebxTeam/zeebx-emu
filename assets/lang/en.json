@@ -510,6 +510,7 @@
   "htpc.settings.p2_pad": "Player 2 controller",
   "htpc.settings.pad_auto": "Automatic (first connected)",
   "htpc.settings.pad_auto_second": "Automatic (second connected)",
+  "htpc.settings.battery_percent": "Show the controllers' battery percentage",
   "htpc.settings.pad_none": "None",
   "htpc.prompt.controller": "Controller",
   "htpc.settings.ui_sounds": "Interface sounds",

@@ -14,6 +14,8 @@
 
 use gilrs::{Axis, Button};
 
+use super::gamepads::Battery;
+
 /// Sony's USB vendor ID.
 pub const VENDOR: u16 = 0x054c;
 
@@ -33,6 +35,8 @@ pub struct State {
     buttons: u32,
     /// Left X, left Y, right X, right Y, from -1 to 1, Y up (as `gilrs` gives them).
     axes: [f32; 4],
+    /// Only the full reports carry it: over Bluetooth's simple mode it stays unknown.
+    pub battery: Battery,
 }
 
 /// The order of the bits in [`State::buttons`].
@@ -115,9 +119,17 @@ pub fn parse(report: &[u8], bluetooth: bool, dualsense: bool) -> Option<State> {
     };
     let data = report.get(offset..offset + 10)?;
     let (b0, b1, b2) = if ds5 { (data[7], data[8], data[9]) } else { (data[4], data[5], data[6]) };
+    // The simple Bluetooth report (`0x01` over Bluetooth) ends at the triggers: no battery.
+    let full = !(report[0] == 0x01 && bluetooth);
+    let battery = match (full, ds5) {
+        (false, _) => Battery::Unknown,
+        (true, true) => report.get(offset + 52).map_or(Battery::Unknown, |&s| dualsense_battery(s)),
+        (true, false) => report.get(offset + 29).map_or(Battery::Unknown, |&s| dualshock4_battery(s)),
+    };
     let mut state = State {
         buttons: 0,
         axes: [stick(data[0], false), stick(data[1], true), stick(data[2], false), stick(data[3], true)],
+        battery,
     };
     state.press(Button::West, b0 & 0x10 != 0);
     state.press(Button::South, b0 & 0x20 != 0);
@@ -139,6 +151,33 @@ pub fn parse(report: &[u8], bluetooth: bool, dualsense: bool) -> Option<State> {
     state.press(Button::RightThumb, b1 & 0x80 != 0);
     state.press(Button::Mode, b2 & 0x01 != 0);
     Some(state)
+}
+
+/// The DualSense's status byte: the level in tenths in the low nibble, the charge state in the
+/// high one — as Linux's `hid-playstation` reads it, including its +5 so that "0" is not empty.
+fn dualsense_battery(status: u8) -> Battery {
+    let level = ((status & 0x0f) * 10 + 5).min(100);
+    match status >> 4 {
+        0x0 => Battery::Discharging(level),
+        0x1 => Battery::Charging(level),
+        0x2 => Battery::Full,
+        _ => Battery::Unknown,
+    }
+}
+
+/// The DUALSHOCK 4's first status byte: the level in the low nibble, and a cable bit (`0x10`).
+/// On the cable the level runs to 11, where 10 is full and 11 an error (`hid-playstation`).
+fn dualshock4_battery(status: u8) -> Battery {
+    let level = status & 0x0f;
+    if status & 0x10 != 0 {
+        match level {
+            0..=9 => Battery::Charging(level * 10 + 5),
+            10 => Battery::Full,
+            _ => Battery::Unknown,
+        }
+    } else {
+        Battery::Discharging((level.min(10) * 10 + 5).min(100))
+    }
 }
 
 /// A Sony pad found over HID, as the last report left it.
@@ -165,7 +204,9 @@ mod reader {
         SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList, SetupDiEnumDeviceInterfaces,
         SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
     };
-    use windows_sys::Win32::Devices::HumanInterfaceDevice::{HIDD_ATTRIBUTES, HidD_GetAttributes, HidD_GetHidGuid};
+    use windows_sys::Win32::Devices::HumanInterfaceDevice::{
+        HIDD_ATTRIBUTES, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
+    };
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
@@ -296,6 +337,17 @@ mod reader {
             return;
         }
         let bluetooth = path.contains("00001124-0000-1000-8000-00805f9b34fb");
+        if bluetooth {
+            // Over Bluetooth the pad starts in a simple mode, whose report has no battery. Reading
+            // the calibration feature report (`0x05`) switches it to the full one (`0x31` on the
+            // DualSense) — what SDL and Linux do. Measured on a DualSense on 2026-11-29: three
+            // simple reports, then only full ones. A pad that refuses stays simple, and the
+            // battery unknown.
+            let mut feature = [0u8; 64];
+            feature[0] = 0x05;
+            // SAFETY: an open HID handle and a buffer larger than the report asked for.
+            unsafe { HidD_GetFeature(handle, feature.as_mut_ptr().cast(), 41) };
+        }
         crate::logging!(
             crate::logging::Level::Info,
             "controles",
@@ -397,6 +449,38 @@ mod tests {
         bluetooth[0] = 0x31;
         bluetooth[2..12].copy_from_slice(&report[1..11]);
         assert_eq!(parse(&bluetooth, true, true), Some(state));
+    }
+
+    #[test]
+    fn the_battery_comes_only_with_the_full_reports() {
+        // What the probe read from a DualSense over Bluetooth's full mode (0x31), at rest: the
+        // status byte (54) is 0x00, discharging at the lowest level.
+        let full: [u8; 78] = [
+            0x31, 0xf1, 0x7f, 0x79, 0x81, 0x7b, 0x00, 0x00, 0x01, 0x08, 0x00, 0x00, 0x00, 0xe8, 0xfb,
+            0xca, 0x4c, 0x04, 0x00, 0xff, 0xff, 0x05, 0x00, 0xf3, 0xfe, 0x3e, 0x1e, 0x0f, 0x06, 0x30,
+            0xe1, 0x1c, 0x33, 0x0c, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x00, 0x09, 0x09,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x2b, 0x09, 0x1d, 0x33, 0x00, 0x00, 0x00, 0x66, 0x83, 0x0f,
+            0x53, 0x51, 0xae, 0x4e, 0x5c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc4,
+            0x79, 0xf1, 0x01,
+        ];
+        let state = parse(&full, true, true).unwrap();
+        assert_eq!(state.battery, Battery::Discharging(5));
+        assert!(!state.is_pressed(Button::South), "at rest");
+        let mut charging = full;
+        charging[54] = 0x17;
+        assert_eq!(parse(&charging, true, true).unwrap().battery, Battery::Charging(75));
+        charging[54] = 0x20;
+        assert_eq!(parse(&charging, true, true).unwrap().battery, Battery::Full);
+        // The simple mode has none.
+        assert_eq!(parse(&DUALSENSE_BT_REST, true, true).unwrap().battery, Battery::Unknown);
+        // The DUALSHOCK 4 over USB: status[0] at byte 30, cable bit and level.
+        let mut ds4 = [0u8; 64];
+        ds4[0] = 0x01;
+        ds4[5] = 0x08;
+        ds4[30] = 0x06;
+        assert_eq!(parse(&ds4, false, false).unwrap().battery, Battery::Discharging(65));
+        ds4[30] = 0x1a;
+        assert_eq!(parse(&ds4, false, false).unwrap().battery, Battery::Full);
     }
 
     #[test]

@@ -261,6 +261,12 @@ Rectangle {
                 padRow(0),
                 padRow(1),
                 {
+                    id: "htpc.battery_percent",
+                    label: tr("htpc.settings.battery_percent"),
+                    value: HtpcController.batteryPercentShown ? tr("controls.port.on") : tr("common.off"),
+                    kind: "action",
+                },
+                {
                     id: "htpc.prompts",
                     label: tr("htpc.settings.prompts"),
                     value: safeLabel(prLabels, HtpcController.currentPromptIndex()),
@@ -321,7 +327,9 @@ Rectangle {
         if (row.id !== "library.roms_dir" && row.id !== "htpc.quit")
             HtpcController.playSound("toggle")
 
-        if (row.id === "htpc.pad") {
+        if (row.id === "htpc.battery_percent") {
+            HtpcController.toggleBatteryPercent()
+        } else if (row.id === "htpc.pad") {
             const next = (row.index + step + row.count) % row.count
             HtpcController.setPlayerPad(row.port, next - 1)
         } else if (row.id === "htpc.ui_sounds") {

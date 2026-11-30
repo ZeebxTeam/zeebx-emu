@@ -46,6 +46,20 @@ Prompts are clickable (`clicked`). In a row of prompts the primary action comes 
   (12 muted). It shows **player 1's** pad; Start opens the controller panel from it.
 - **Clock:** time 34 Light, date 13 uppercase muted, right-aligned.
 
+## Battery — `BatteryIcon.qml`
+
+A pad's battery, when the system or the pad says (Windows.Gaming.Input through `gilrs`; the
+DualSense and DUALSHOCK 4 from their own HID reports).
+
+- An outline 1.9 × `size` wide (white 75%, stroke `size × 0.1`, radius `size × 0.24`) with a
+  terminal, filled to the level.
+- Fill: **#3ec46d** above 50%, `warningColor` to 20%, `errorColor` below; **charging** fills with
+  the accent, draws a white bolt and pulses (0.55 ↔ 1, 900 ms InOutSine).
+- The percentage (`0.8 × size`, SemiBold) only when the player turned it on (Settings → Controls),
+  except in the controller panel's header, where it always shows.
+- Nothing at all when the battery is unknown or the pad is wired.
+- In the controller pill (16), the panel header (16) and each pad in the panel (15).
+
 ## Icon reel
 
 A strip of the games' own `.mif` icons on an arc, turning with the cursor.

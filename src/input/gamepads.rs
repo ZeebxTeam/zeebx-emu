@@ -524,6 +524,17 @@ impl Pad<'_> {
             },
             vendor: self.vendor(),
             product: self.product(),
+            battery: self.battery(),
+        }
+    }
+
+    /// On Windows `gilrs` asks Windows.Gaming.Input for a battery report at each call: callers
+    /// ask about once a second, not per frame.
+    fn battery(&self) -> Battery {
+        match self {
+            Pad::Gilrs(pad) => Battery::from_gilrs(pad.power_info()),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.state.battery,
         }
     }
 
@@ -544,6 +555,34 @@ impl Pad<'_> {
     }
 }
 
+/// A controller's battery, when the system or the pad says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Battery {
+    /// Nobody says: a pad that does not report it, or a mode that does not carry it.
+    #[default]
+    Unknown,
+    /// On a cable, with no battery to speak of.
+    Wired,
+    /// Running on the battery, at this percentage.
+    Discharging(u8),
+    /// Charging, at this percentage.
+    Charging(u8),
+    /// Charged.
+    Full,
+}
+
+impl Battery {
+    fn from_gilrs(power: gilrs::PowerInfo) -> Battery {
+        match power {
+            gilrs::PowerInfo::Unknown => Battery::Unknown,
+            gilrs::PowerInfo::Wired => Battery::Wired,
+            gilrs::PowerInfo::Discharging(level) => Battery::Discharging(level.min(100)),
+            gilrs::PowerInfo::Charging(level) => Battery::Charging(level.min(100)),
+            gilrs::PowerInfo::Charged => Battery::Full,
+        }
+    }
+}
+
 /// A connected controller, as the system and `gilrs`'s mapping describe it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PadInfo {
@@ -555,6 +594,8 @@ pub struct PadInfo {
     pub vendor: Option<u16>,
     /// USB product ID, when the backend reports it.
     pub product: Option<u16>,
+    /// Its battery, when it says.
+    pub battery: Battery,
 }
 
 /// Opens `gilrs`, and says in the log what it found — or why it did not open.

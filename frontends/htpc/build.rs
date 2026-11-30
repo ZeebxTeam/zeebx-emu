@@ -28,6 +28,7 @@ fn qt_htpc_qml() {
                 "qml/ButtonGlyph.qml",
                 "qml/PromptHint.qml",
                 "qml/ControllerPanel.qml",
+                "qml/BatteryIcon.qml",
                 "qml/themes/xwheel/Main.qml",
             ])
             .depend("QtQuick"),

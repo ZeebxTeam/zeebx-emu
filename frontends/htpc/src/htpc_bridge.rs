@@ -56,6 +56,9 @@ pub mod qobject {
         #[qproperty(QString, controller_name, cxx_name = "controllerName")]
         #[qproperty(QString, glyph_family, cxx_name = "glyphFamily")]
         #[qproperty(QStringList, quick_buttons, cxx_name = "quickButtons")]
+        #[qproperty(i32, battery_level, cxx_name = "batteryLevel")]
+        #[qproperty(QString, battery_state, cxx_name = "batteryState")]
+        #[qproperty(bool, battery_percent_shown, cxx_name = "batteryPercentShown")]
         #[qproperty(QString, active_game_title, cxx_name = "activeGameTitle")]
         #[qproperty(QString, active_game_cover, cxx_name = "activeGameCover")]
         #[qproperty(i32, slot_serial, cxx_name = "slotSerial")]
@@ -292,6 +295,16 @@ pub mod qobject {
         #[cxx_name = "setPlayerPad"]
         fn set_player_pad(self: Pin<&mut HtpcController>, port: i32, index: i32);
 
+        /// Each connected controller's battery, in `padNames` order, as `"<state>:<level>"`
+        /// (see `batteryState` and `batteryLevel`).
+        #[qinvokable]
+        #[cxx_name = "padBatteries"]
+        fn pad_batteries(self: &HtpcController) -> QStringList;
+
+        #[qinvokable]
+        #[cxx_name = "toggleBatteryPercent"]
+        fn toggle_battery_percent(self: Pin<&mut HtpcController>);
+
         /// Player 1's controller, in a line: "Xbox 360 · 2dc8:310b".
         #[qinvokable]
         #[cxx_name = "primaryPadInfo"]
@@ -390,7 +403,7 @@ use cxx_qt_lib::{QList, QString, QStringList};
 
 use gamepad_glyphs::{Button, Family};
 use zeebx::input::bindings::Device;
-use zeebx::input::gamepads::PadInfo;
+use zeebx::input::gamepads::{Battery, PadInfo};
 use zeebx::ui::htpc_themes::{
     self, ACCENT_PRESETS, DEFAULT_THEME_ID, HtpcTheme, PaletteOption, ResolvedColors,
 };
@@ -567,6 +580,8 @@ struct PadState {
     name: String,
     /// The family of `image://zeebx/glyph/<family>/…`: a `gamepad-glyphs` id, or `zpad`.
     family: String,
+    /// Player 1's pad's battery.
+    battery: Battery,
 }
 
 fn pad_state(core: &mut emu_core::Core) -> PadState {
@@ -602,6 +617,7 @@ fn pad_state(core: &mut emu_core::Core) -> PadState {
     };
     PadState {
         status,
+        battery: primary.as_ref().map(|(_, info)| info.battery).unwrap_or_default(),
         name: primary.map(|(name, _)| name).unwrap_or_default(),
         family: family.to_string(),
     }
@@ -612,6 +628,18 @@ fn pad_state(core: &mut emu_core::Core) -> PadState {
 /// **Steam Input hides the real pad** behind a virtual Xbox 360 one, which is all the system
 /// reports. On a Steam Deck — Steam sets `SteamDeck=1` there — the real pad is the Deck's own
 /// controls; anywhere else the virtual pad's Xbox layout is the best guess there is.
+/// A battery as QML reads it: a state (`""` unknown, `wired`, `discharging`, `charging`, `full`)
+/// and a level (0–100, -1 when there is none).
+fn battery_parts(battery: Battery) -> (&'static str, i32) {
+    match battery {
+        Battery::Unknown => ("", -1),
+        Battery::Wired => ("wired", -1),
+        Battery::Discharging(level) => ("discharging", i32::from(level)),
+        Battery::Charging(level) => ("charging", i32::from(level)),
+        Battery::Full => ("full", 100),
+    }
+}
+
 fn detect_family(pad: &PadInfo) -> Family {
     if Family::is_steam_virtual(pad.vendor, pad.product) {
         return match std::env::var("SteamDeck").as_deref() {
@@ -708,6 +736,9 @@ pub struct HtpcControllerRust {
     controller_name: QString,
     glyph_family: QString,
     quick_buttons: QStringList,
+    battery_level: i32,
+    battery_state: QString,
+    battery_percent_shown: bool,
     active_game_title: QString,
     active_game_cover: QString,
     slot_serial: i32,
@@ -733,6 +764,14 @@ impl qobject::HtpcController {
         let family = QString::from(&pad.family);
         if *self.glyph_family() != family {
             self.as_mut().set_glyph_family(family);
+        }
+        let (state, level) = battery_parts(pad.battery);
+        let state = QString::from(state);
+        if *self.battery_state() != state {
+            self.as_mut().set_battery_state(state);
+        }
+        if *self.battery_level() != level {
+            self.as_mut().set_battery_level(level);
         }
     }
 
@@ -785,6 +824,8 @@ impl qobject::HtpcController {
             buttons.append(QString::from(button.id()));
         }
         self.as_mut().set_quick_buttons(buttons);
+        let shown = emu_core::with(|core| core.settings.htpc.battery_percent);
+        self.as_mut().set_battery_percent_shown(shown);
         self.as_mut().apply_pad(&snap.pad);
         let next = self.theme_version().wrapping_add(1);
         self.as_mut().set_theme_version(next);
@@ -1337,6 +1378,25 @@ impl qobject::HtpcController {
             core.ports_changed();
         });
         self.as_mut().apply_snapshot();
+    }
+
+    pub fn pad_batteries(&self) -> QStringList {
+        let pads = emu_core::with(|core| core.host_input.gamepads.pads());
+        let mut list = QStringList::default();
+        for (_, info) in pads {
+            let (state, level) = battery_parts(info.battery);
+            list.append(QString::from(&format!("{state}:{level}")));
+        }
+        list
+    }
+
+    pub fn toggle_battery_percent(mut self: Pin<&mut Self>) {
+        let shown = emu_core::with(|core| {
+            core.settings.htpc.battery_percent = !core.settings.htpc.battery_percent;
+            core.save_settings_file();
+            core.settings.htpc.battery_percent
+        });
+        self.as_mut().set_battery_percent_shown(shown);
     }
 
     pub fn primary_pad_info(&self) -> QString {

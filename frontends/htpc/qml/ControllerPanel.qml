@@ -63,12 +63,15 @@ Item {
         const names = HtpcController.padNames()
         const kinds = HtpcController.padKinds()
         const families = HtpcController.padGlyphFamilies()
+        const batteries = HtpcController.padBatteries()
         const current = HtpcController.playerPad(0)
         const mine = current === -2 ? 0 : current
         for (let i = 0; i < names.length; i++) {
             if (i === mine)
                 continue
-            list.push({ id: "pad", index: i, label: names[i], value: kinds[i], family: families[i], header: list.length === 4 })
+            const battery = (batteries[i] || ":-1").split(":")
+            list.push({ id: "pad", index: i, label: names[i], value: kinds[i], family: families[i],
+                        batteryState: battery[0], batteryLevel: parseInt(battery[1]), header: list.length === 4 })
         }
         list.push({ id: "settings", label: tr("htpc.pad.settings"), value: "" })
         return list
@@ -210,11 +213,24 @@ Item {
                         width: column.width - 90 * panel.u
                         elide: Text.ElideRight
                     }
-                    Text {
-                        text: panel.dependsOn([panel.revision, HtpcController.themeVersion], HtpcController.primaryPadInfo())
-                            + "   ·   " + HtpcController.controllerStatus
-                        color: HtpcController.mutedColor
-                        font.pixelSize: 15 * panel.u
+                    Row {
+                        spacing: 14 * panel.u
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: panel.dependsOn([panel.revision, HtpcController.themeVersion], HtpcController.primaryPadInfo())
+                                + "   ·   " + HtpcController.controllerStatus
+                            color: HtpcController.mutedColor
+                            font.pixelSize: 15 * panel.u
+                        }
+                        // In the panel the percentage always shows: it is where to look closer.
+                        BatteryIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            state: HtpcController.batteryState
+                            level: HtpcController.batteryLevel
+                            showPercent: true
+                            size: 16 * panel.u
+                        }
                     }
                 }
             }
@@ -281,7 +297,19 @@ Item {
                             }
                         }
 
+                        BatteryIcon {
+                            visible: modelData.id === "pad" && known
+                            anchors.right: rowValue.left
+                            anchors.rightMargin: 16 * panel.u
+                            anchors.verticalCenter: parent.verticalCenter
+                            state: modelData.batteryState || ""
+                            level: modelData.batteryLevel !== undefined ? modelData.batteryLevel : -1
+                            showPercent: HtpcController.batteryPercentShown
+                            size: 15 * panel.u
+                        }
+
                         Text {
+                            id: rowValue
                             anchors.right: parent.right
                             anchors.rightMargin: 18 * panel.u
                             anchors.verticalCenter: parent.verticalCenter

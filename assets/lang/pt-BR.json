@@ -510,6 +510,7 @@
   "htpc.settings.p2_pad": "Controle do jogador 2",
   "htpc.settings.pad_auto": "Automático (primeiro conectado)",
   "htpc.settings.pad_auto_second": "Automático (segundo conectado)",
+  "htpc.settings.battery_percent": "Mostrar a porcentagem da bateria dos controles",
   "htpc.settings.pad_none": "Nenhum",
   "htpc.prompt.controller": "Controle",
   "htpc.settings.ui_sounds": "Sons da interface",

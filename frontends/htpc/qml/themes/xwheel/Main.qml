@@ -483,6 +483,16 @@ Item {
                             font.pixelSize: 12 * theme.u
                         }
                     }
+
+                    // Player 1's pad's battery, when it says: icon and color, the percentage
+                    // when the player asked for it.
+                    BatteryIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        state: htpc.batteryState
+                        level: htpc.batteryLevel
+                        showPercent: htpc.batteryPercentShown
+                        size: 16 * theme.u
+                    }
                 }
             }
 

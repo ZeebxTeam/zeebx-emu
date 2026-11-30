@@ -399,6 +399,9 @@ pub struct HtpcSettings {
     pub music: bool,
     /// Volume of the background music, 0..=100.
     pub music_volume: u8,
+    /// Show the controllers' battery as a percentage next to its icon. Off: the icon and its
+    /// color say enough from the couch.
+    pub battery_percent: bool,
 }
 
 impl Default for HtpcSettings {
@@ -413,6 +416,7 @@ impl Default for HtpcSettings {
             ui_sound_volume: 70,
             music: true,
             music_volume: 35,
+            battery_percent: false,
         }
     }
 }
@@ -1344,6 +1348,7 @@ mod tests {
                 ui_sound_volume: 40,
                 music: false,
                 music_volume: 80,
+                battery_percent: true,
             },
             favorites: ["01081970".to_string(), "zeebx_golf".to_string()].into(),
         };
