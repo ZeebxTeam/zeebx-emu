@@ -2,12 +2,15 @@
 members = [
     ".",
     "frontends/cli",
+    "frontends/qt-core",
     "frontends/qt-standalone",
+    "frontends/htpc",
     "frontends/libretro",
     "frontends/android",
     "frontends/headless",
     "frontends/ios",
     "frontends/vita-standalone",
+    "crates/gamepad-glyphs",
 ]
 resolver = "3"
 
@@ -49,6 +52,7 @@ desktop = [
     "dep:raw-window-handle",
     "dep:rfd",
     "dep:ureq",
+    "dep:windows-sys",
 ]
 # Offscreen OpenGL context creation for the GPU rasterizer without a window.
 # Drawing on the GPU: the engine's OpenGL backend. **It pulls in nothing from the host** — `glow`
@@ -158,6 +162,19 @@ dynarmic = "0.1.3"
 
 # The `ioctl` that reads the scale of the motion sensors in `/dev/input`. It was already in the
 # tree through several dependencies, so it adds no build at all.
+# The Sony pads Windows.Gaming.Input does not list are read over HID (`src/input/sony.rs`):
+# SetupAPI finds them, `CreateFile`/`ReadFile` read them. Already in the tree through several
+# dependencies, so it adds no build; only the desktop pulls it in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", optional = true, features = [
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 

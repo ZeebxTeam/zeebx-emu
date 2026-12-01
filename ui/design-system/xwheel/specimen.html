@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X-Wheel specimen</title>
+<style>
+  /* The typeface the HTPC embeds, straight from the repository. */
+  @font-face { font-family: "Titillium Web"; font-weight: 300; src: url("../../../frontends/htpc/assets/fonts/TitilliumWeb-Light.ttf"); }
+  @font-face { font-family: "Titillium Web"; font-weight: 400; src: url("../../../frontends/htpc/assets/fonts/TitilliumWeb-Regular.ttf"); }
+  @font-face { font-family: "Titillium Web"; font-weight: 600; src: url("../../../frontends/htpc/assets/fonts/TitilliumWeb-SemiBold.ttf"); }
+  @font-face { font-family: "Titillium Web"; font-weight: 700; src: url("../../../frontends/htpc/assets/fonts/TitilliumWeb-Bold.ttf"); }
+  @font-face { font-family: "Titillium Web"; font-weight: 900; src: url("../../../frontends/htpc/assets/fonts/TitilliumWeb-Black.ttf"); }
+
+  /* Roles, default palette (laranja, dark). */
+  :root {
+    --bg: #151110; --bg-alt: #231e1c; --surface: #312a27d8; --surface-solid: #312a27;
+    --border: #584c4680; --text: #f3ece5; --muted: #a59a8f;
+    --accent: #ca4014; --accent-text: #ffffff; --accent-soft: #ca40143a; --accent-glow: #ca40148c;
+    --glass-1: rgba(255,255,255,.06); --glass-2: rgba(255,255,255,.08); --glass-3: rgba(255,255,255,.12); --glass-4: rgba(255,255,255,.14);
+    --out-cubic: cubic-bezier(.33,1,.68,1); --in-cubic: cubic-bezier(.32,0,.67,0); --out-back: cubic-bezier(.34,1.56,.64,1);
+    --u: .5px; /* specimen scale: half the 1080p canvas */
+  }
+  :root[data-accent="emerald"] { --accent: #259c63; --accent-soft: #259c633a; --accent-glow: #259c638c; }
+  :root[data-accent="cobalt"]  { --accent: #3172d2; --accent-soft: #3172d23a; --accent-glow: #3172d28c; }
+  :root[data-accent="violet"]  { --accent: #9333ea; --accent-soft: #9333ea3a; --accent-glow: #9333ea8c; }
+
+  * { box-sizing: border-box; }
+  body { margin: 0; background: linear-gradient(var(--bg-alt), var(--bg) 40%); background-attachment: fixed; color: var(--text); font-family: "Titillium Web", system-ui, sans-serif; }
+  main { max-width: 1180px; margin: 0 auto; padding: 48px 16px 96px; }
+  h1 { font-size: 56px; font-weight: 900; letter-spacing: 6px; margin: 0; }
+  h1 small { display: block; font-size: 14px; letter-spacing: 5px; color: var(--accent); font-weight: 700; }
+  h2 { font-size: 30px; font-weight: 700; margin: 64px 0 6px; }
+  h2 + p { color: var(--muted); margin: 0 0 24px; max-width: 760px; }
+  p.lead { font-size: 20px; color: var(--muted); max-width: 760px; }
+  code { font-family: ui-monospace, monospace; font-size: .9em; color: var(--text); background: var(--glass-2); padding: 1px 6px; border-radius: 6px; }
+  .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+  .row { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; }
+  .card { background: var(--surface-solid); border: 1px solid var(--border); border-radius: 22px; padding: 24px; }
+
+  .swatch { border-radius: 16px; overflow: hidden; border: 1px solid var(--glass-4); background: var(--bg); }
+  .swatch .chip-color { height: 84px; }
+  .swatch div.meta { padding: 10px 12px; font-size: 14px; }
+  .swatch b { display: block; font-size: 15px; }
+  .swatch span { color: var(--muted); font-family: ui-monospace, monospace; font-size: 12px; }
+  .checker { background-image: conic-gradient(#666 25%, #999 0 50%, #666 0 75%, #999 0); background-size: 16px 16px; }
+
+  .accent-dot { width: 48px; height: 48px; border-radius: 50%; border: 3px solid transparent; cursor: pointer; }
+  .accent-dot.on { border-color: var(--text); }
+
+  .type-row { display: grid; grid-template-columns: 200px 1fr; gap: 16px; align-items: baseline; padding: 12px 0; border-bottom: 1px solid var(--glass-2); }
+  .type-row span { color: var(--muted); font-size: 14px; }
+
+  /* Components, at half scale. */
+  .glyph { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #1e2128; box-shadow: inset 0 0 0 1px rgba(242,244,247,.2); font-weight: 700; font-size: 15px; }
+  .glyph.a { color: #6dbf4a; } .glyph.b { color: #e65045; } .glyph.x { color: #3d8fe8; } .glyph.y { color: #f2c230; }
+  .glyph.wide { width: 44px; border-radius: 14px; color: #f2f4f7; font-size: 12px; }
+  .hint { display: inline-flex; align-items: center; gap: 9px; font-size: 17px; }
+  .hint.strong { font-weight: 600; }
+  .pill { display: inline-flex; align-items: center; height: 46px; padding: 0 26px; border-radius: 23px; gap: 10px; font-size: 19px; }
+  .pill.primary { background: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .pill.outline { background: var(--glass-1); box-shadow: inset 0 0 0 2px var(--accent); }
+  .pill.ghost { background: var(--glass-1); box-shadow: inset 0 0 0 2px var(--glass-4); }
+  .chip { display: inline-flex; align-items: center; height: 32px; padding: 0 14px; border-radius: 16px; background: var(--glass-2); box-shadow: inset 0 0 0 1px rgba(255,255,255,.1); font-weight: 600; font-size: 14px; }
+  .chip.accent { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+
+  .setting { display: flex; align-items: center; justify-content: space-between; height: 54px; padding: 0 20px; border-radius: 12px; background: var(--surface); box-shadow: inset 0 0 0 1px var(--border); font-size: 17px; margin-bottom: 8px; }
+  .setting.focus { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); font-weight: 600; }
+  .switch { width: 50px; height: 26px; border-radius: 13px; background: var(--glass-4); position: relative; transition: background .16s; }
+  .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .16s var(--out-cubic); }
+  .switch.on { background: var(--accent); } .switch.on::after { transform: translateX(24px); }
+  .bar { width: 160px; height: 7px; border-radius: 4px; background: var(--glass-4); overflow: hidden; } .bar i { display: block; height: 100%; width: 70%; background: var(--accent); border-radius: 4px; }
+
+  .tabs { position: relative; display: inline-flex; gap: 4px; padding: 0 8px; align-items: center; height: 40px; }
+  .tabs .t { position: relative; z-index: 1; padding: 0 18px; line-height: 40px; color: var(--muted); font-weight: 600; font-size: 15px; transition: color .2s; }
+  .tabs .t.on { color: var(--accent-text); font-weight: 700; }
+  .tabs .ind { position: absolute; top: 0; height: 40px; border-radius: 20px; background: var(--accent); transition: left .28s var(--out-cubic), width .28s var(--out-cubic); }
+
+  .case { position: relative; width: 150px; height: 200px; border-radius: 6px; background: linear-gradient(160deg, #4b6acf, #1b2340); box-shadow: 0 10px 0 -2px #5a000000, 0 0 0 6px var(--bg), 0 0 0 10px var(--accent), 0 0 30px 10px var(--accent-glow); overflow: visible; }
+  .case::before { content: ""; position: absolute; inset: 0; border-radius: 6px; background: linear-gradient(rgba(255,255,255,.22), rgba(255,255,255,.03) 38%, transparent 39%, rgba(0,0,0,.16)); }
+  .case::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: rgba(255,255,255,.16); border-radius: 6px 0 0 6px; }
+  .star { position: absolute; top: -14px; right: -14px; width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: var(--accent-text); display: grid; place-items: center; box-shadow: 0 0 0 3px var(--bg); font-size: 18px; z-index: 2; }
+
+  .stage { display: flex; gap: 60px; align-items: flex-end; justify-content: center; padding: 40px 0 20px; perspective: 900px; }
+  .stage .side { width: 110px; height: 150px; border-radius: 6px; background: linear-gradient(160deg, #6b2a1a, #1a0e0b); opacity: .62; }
+  .stage .side.l { transform: rotateY(18deg); } .stage .side.r { transform: rotateY(-18deg); background: linear-gradient(160deg, #23604a, #0b1a14); }
+
+  .demo { display: grid; place-items: center; height: 220px; border-radius: 22px; background: var(--bg); border: 1px solid var(--glass-2); position: relative; overflow: hidden; }
+  .popcard { width: 240px; padding: 18px; border-radius: 16px; background: var(--surface-solid); border: 1px solid var(--border); animation: pop 2.6s infinite; transform-origin: top right; }
+  @keyframes pop { 0% { transform: scale(.78); opacity: 0; animation-timing-function: var(--out-back); } 12% { transform: scale(1); opacity: 1; } 78% { transform: scale(1); opacity: 1; animation-timing-function: var(--in-cubic); } 84%, 100% { transform: scale(.78); opacity: 0; } }
+  .slide { animation: slide 2.4s infinite; }
+  @keyframes slide { 0% { transform: translateX(45px); opacity: 0; animation-timing-function: var(--out-cubic); } 14% { transform: none; opacity: 1; } 80% { transform: none; opacity: 1; animation-timing-function: var(--in-cubic); } 86%, 100% { transform: translateX(-60px); opacity: 0; } }
+  .burst { font-size: 110px; color: var(--accent); animation: burst 1.8s infinite var(--out-cubic); }
+  @keyframes burst { 0% { transform: scale(.3); opacity: 0; } 5% { opacity: .95; } 31% { transform: scale(1.7); opacity: 0; } 100% { transform: scale(1.7); opacity: 0; } }
+
+  .screens { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); }
+  .screens figure { margin: 0; } .screens img { width: 100%; border-radius: 14px; border: 1px solid var(--glass-4); display: block; }
+  .screens figcaption { color: var(--muted); font-size: 14px; padding-top: 6px; }
+  table { border-collapse: collapse; width: 100%; font-size: 15px; } td, th { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--glass-2); } th { color: var(--muted); font-weight: 600; }
+  @media (max-width: 640px) { h1 { font-size: 40px; } .type-row { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>X-WHEEL<small>DESIGN SYSTEM · ZEEBX HTPC</small></h1>
+  <p class="lead">The built-in theme of <code>zeebx-htpc</code>, at half scale: 1 px here is 2 px of the 1080p canvas. Values come from <code>tokens.json</code>; the rules are in the Markdown documents next to this page.</p>
+
+  <h2>Color roles</h2>
+  <p>Default palette (laranja, dark). Themes read these as <code>HtpcController</code> properties, never as literal colors.</p>
+  <div class="grid">
+    <div class="swatch"><div class="chip-color" style="background:#151110"></div><div class="meta"><b>bg</b><span>#151110</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#231e1c"></div><div class="meta"><b>bgAlt</b><span>#231e1c</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#312a27"></div><div class="meta"><b>surfaceSolid</b><span>#312a27</span></div></div>
+    <div class="swatch"><div class="chip-color checker"><div style="height:100%;background:#312a27d8"></div></div><div class="meta"><b>surface</b><span>#312a27 · d8</span></div></div>
+    <div class="swatch"><div class="chip-color checker"><div style="height:100%;background:#584c4680"></div></div><div class="meta"><b>border</b><span>#584c46 · 80</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#f3ece5"></div><div class="meta"><b>text</b><span>#f3ece5</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#a59a8f"></div><div class="meta"><b>muted</b><span>#a59a8f</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:var(--accent)"></div><div class="meta"><b>accent</b><span>player's choice</span></div></div>
+    <div class="swatch"><div class="chip-color checker"><div style="height:100%;background:var(--accent-soft)"></div></div><div class="meta"><b>accentSoft</b><span>accent · 3a</span></div></div>
+    <div class="swatch"><div class="chip-color checker"><div style="height:100%;background:var(--accent-glow)"></div></div><div class="meta"><b>accentGlow</b><span>accent · 8c</span></div></div>
+  </div>
+
+  <h2>Accent presets</h2>
+  <p>Click one to recolor this page, as the player does per theme.</p>
+  <div class="row" id="accents">
+    <button class="accent-dot on" style="background:#ca4014" data-a="" title="Palette (laranja)"></button>
+    <button class="accent-dot" style="background:#259c63" data-a="emerald" title="Emerald"></button>
+    <button class="accent-dot" style="background:#3172d2" data-a="cobalt" title="Cobalt"></button>
+    <button class="accent-dot" style="background:#9333ea" data-a="violet" title="Violet"></button>
+    <span style="color:var(--muted);font-size:14px">also Zeebo orange #e8531e · Zeebo blue #4b6acf · Ruby #cb3854 · Amber #d97706 · Cyan #06b6d4</span>
+  </div>
+
+  <h2>Zeebo Classic</h2>
+  <p>The light palette X-Wheel declares itself. Everything must keep working on it.</p>
+  <div class="grid">
+    <div class="swatch"><div class="chip-color" style="background:#eef2f6"></div><div class="meta"><b>background</b><span>#eef2f6</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#dce4ee"></div><div class="meta"><b>background_alt</b><span>#dce4ee</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#ffffff"></div><div class="meta"><b>surface</b><span>#ffffff</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#18202c"></div><div class="meta"><b>text</b><span>#18202c</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#536073"></div><div class="meta"><b>muted</b><span>#536073</span></div></div>
+    <div class="swatch"><div class="chip-color" style="background:#e8531e"></div><div class="meta"><b>accent</b><span>#e8531e</span></div></div>
+  </div>
+
+  <h2>Type</h2>
+  <p>Titillium Web, embedded. Sizes as on the 1080p canvas.</p>
+  <div>
+    <div class="type-row"><span>Wordmark · 26 Black</span><div style="font-size:26px;font-weight:900;letter-spacing:5px">ZEEBX</div></div>
+    <div class="type-row"><span>Display title · 54 Bold</span><div style="font-size:54px;font-weight:700;line-height:.95">Alice no País das Maravilhas</div></div>
+    <div class="type-row"><span>Game headline · 50 Bold</span><div style="font-size:50px;font-weight:700">Alpine Racer</div></div>
+    <div class="type-row"><span>Counter · 44 Light</span><div><span style="font-size:44px;font-weight:300;color:var(--text)">04</span> <span style="font-size:22px">/ 63</span></div></div>
+    <div class="type-row"><span>Screen headline · 40 Bold</span><div style="font-size:40px;font-weight:700">Configurações HTPC</div></div>
+    <div class="type-row"><span>Tab · 24 SemiBold</span><div style="font-size:24px;font-weight:600">Todos <span style="color:var(--muted);font-weight:400;font-size:24px">Favoritos</span></div></div>
+    <div class="type-row"><span>Row label · 23</span><div style="font-size:23px">Volume dos sons da interface</div></div>
+    <div class="type-row"><span>Body · 21 muted</span><div style="font-size:21px;color:var(--muted);line-height:1.15">Aventure-se nas pistas de esqui com o Alpine Racer da Namco! Nesta versão, você pode experimentar esquis ou snowboard.</div></div>
+    <div class="type-row"><span>Chip · 19 SemiBold</span><div style="font-size:19px;font-weight:600">14,8 MB</div></div>
+    <div class="type-row"><span>Caption · 15</span><div style="font-size:15px;color:var(--muted)">E:\Zeebx\roms\Alice no Pais das Maravilhas.zip</div></div>
+    <div class="type-row"><span>Overline · 14 Bold caps</span><div style="font-size:14px;font-weight:700;letter-spacing:2px;color:var(--accent)">TROCAR CONTROLE</div></div>
+  </div>
+
+  <h2>Prompts and buttons</h2>
+  <p>Glyphs follow the pad in use (here: Xbox). The real icons are drawn by <code>gamepad-glyphs</code>.</p>
+  <div class="card">
+    <div class="row" style="gap:28px">
+      <span class="hint strong"><i class="glyph a">A</i>Jogar</span>
+      <span class="hint"><i class="glyph y">Y</i>Detalhes</span>
+      <span class="hint"><i class="glyph x">X</i>Favoritar</span>
+      <span class="hint"><i class="glyph wide">LB</i><i class="glyph wide">RB</i>Categoria</span>
+    </div>
+    <div class="row" style="margin-top:22px">
+      <span class="pill primary"><i class="glyph a">A</i>Jogar</span>
+      <span class="pill outline"><i class="glyph x">X</i>Favoritar</span>
+      <span class="pill ghost"><i class="glyph b">B</i>Voltar</span>
+    </div>
+    <div class="row" style="margin-top:22px">
+      <span class="chip accent">★ Favoritos</span><span class="chip">14,8 MB</span><span class="chip">ClassID 0x010a2337</span>
+    </div>
+    <p style="margin:18px 0 0"><img src="../../../crates/gamepad-glyphs/sheet.png" alt="Every glyph of every pad family" style="width:100%;border-radius:12px"></p>
+  </div>
+
+  <h2>Settings controls</h2>
+  <p>The focused row gets the accent highlight; values are switches, bars or chips.</p>
+  <div class="card" style="max-width:640px">
+    <div class="tabs" id="tabs"><span class="ind"></span><span class="t on">Aparência</span><span class="t">Áudio</span><span class="t">Controles</span><span class="t">Sistema</span></div>
+    <div style="height:14px"></div>
+    <div class="setting">Sons da interface <span class="switch on" onclick="this.classList.toggle('on')"></span></div>
+    <div class="setting focus">Volume da música <span class="row" style="gap:12px"><span class="bar"><i></i></span><span class="chip">35%</span></span></div>
+    <div class="setting">Tema de interface <span class="chip" style="background:var(--glass-1)">X-Wheel</span></div>
+  </div>
+
+  <h2>Stage</h2>
+  <p>The chosen case: focus ring 6 px out, accent halo, gloss, spine, the favorite's star. Sides rotate ±18° and fade.</p>
+  <div class="stage"><div class="side l"></div><div class="case"><div class="star">★</div></div><div class="side r"></div></div>
+
+  <h2>Motion</h2>
+  <p>Pop (OutBack, from the opener's corner), slide (OutCubic in, InCubic out) and the favorite burst, looping.</p>
+  <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr))">
+    <div class="demo"><div class="popcard"><b>DualSense</b><div style="color:var(--muted);font-size:13px">PlayStation 5 · P1</div></div></div>
+    <div class="demo"><div class="slide" style="font-size:22px;font-weight:600">Favoritos →</div></div>
+    <div class="demo"><div class="burst">★</div></div>
+  </div>
+  <table style="margin-top:20px">
+    <tr><th>Motion</th><th>Duration</th><th>Easing</th></tr>
+    <tr><td>Cursor spring</td><td>≈250 ms to settle</td><td>1 − e<sup>−12·dt</sup> per frame</td></tr>
+    <tr><td>Pop open / close</td><td>320 / 140 ms</td><td>OutBack 1.7 / InCubic</td></tr>
+    <tr><td>Tab change</td><td>140 out + 320 in</td><td>InCubic / OutCubic</td></tr>
+    <tr><td>Focus glide</td><td>180 ms</td><td>linear</td></tr>
+    <tr><td>Launch</td><td>400 · 380 · 420 ms</td><td>InOutCubic · InQuad</td></tr>
+    <tr><td>Star burst</td><td>560 ms</td><td>OutCubic · InQuad</td></tr>
+  </table>
+
+  <h2>Screens</h2>
+  <p>The real interface at 1920×1080, taken with <code>ZEEBX_HTPC_SNAPSHOT</code>.</p>
+  <div class="screens">
+    <figure><img src="screens/library.jpg" alt=""><figcaption>Library · All</figcaption></figure>
+    <figure><img src="screens/favorites.jpg" alt=""><figcaption>Library · Favorites</figcaption></figure>
+    <figure><img src="screens/details.jpg" alt=""><figcaption>Details modal</figcaption></figure>
+    <figure><img src="screens/controller-panel.jpg" alt=""><figcaption>Controller panel</figcaption></figure>
+    <figure><img src="screens/settings.jpg" alt=""><figcaption>Settings</figcaption></figure>
+  </div>
+</main>
+<script>
+  // Accent presets recolor the page, as the player's choice recolors the theme.
+  document.querySelectorAll("#accents .accent-dot").forEach(dot => dot.addEventListener("click", () => {
+    document.querySelectorAll("#accents .accent-dot").forEach(d => d.classList.remove("on"));
+    dot.classList.add("on");
+    if (dot.dataset.a) document.documentElement.dataset.accent = dot.dataset.a;
+    else delete document.documentElement.dataset.accent;
+  }));
+  // The tabs pill slides to the clicked tab.
+  const tabs = document.getElementById("tabs"), ind = tabs.querySelector(".ind");
+  function place(t) { ind.style.left = t.offsetLeft + "px"; ind.style.width = t.offsetWidth + "px"; }
+  tabs.querySelectorAll(".t").forEach(t => t.addEventListener("click", () => {
+    tabs.querySelectorAll(".t").forEach(o => o.classList.remove("on")); t.classList.add("on"); place(t);
+  }));
+  document.fonts.ready.then(() => place(tabs.querySelector(".t.on")));
+</script>
+</body>
+</html>
