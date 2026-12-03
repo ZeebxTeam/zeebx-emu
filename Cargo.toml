@@ -10,7 +10,6 @@ members = [
     "frontends/headless",
     "frontends/ios",
     "frontends/vita-standalone",
-    "crates/gamepad-glyphs",
 ]
 resolver = "3"
 

@@ -1577,8 +1577,9 @@ dependencies = [
 [[package]]
 name = "gamepad-glyphs"
 version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f0715be645112dbccaa0af1ac98ba6014f8ccf865427fea5f0f82668a4d9936"
 dependencies = [
- "gilrs",
  "resvg",
 ]
 

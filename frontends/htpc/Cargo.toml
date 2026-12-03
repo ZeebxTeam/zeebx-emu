@@ -19,7 +19,7 @@ cxx = "1"
 cxx-qt = "0.10"
 cxx-qt-lib = { version = "0.10", features = ["qt_gui", "qt_qml"] }
 # The button prompts' family and labels; the icons themselves are drawn by `zeebx-qt-core`.
-gamepad-glyphs = { path = "../../crates/gamepad-glyphs", version = "0.2.0" }
+gamepad-glyphs = "0.2.0"
 # The interface sounds and the background music: an output stream of their own, so they play
 # with no game open. The same versions the core links.
 cpal = "0.15"

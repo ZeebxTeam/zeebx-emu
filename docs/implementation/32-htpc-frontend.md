@@ -93,13 +93,13 @@ the Zeebo's `HOME` button.
 
 The prompts show the buttons of the pad in the player's hands, not of a pad chosen once in the
 settings. `Gamepads::last_used` is the pad that sent the last button press or stick push (the first
-connected before anyone touches one), and the [`gamepad-glyphs`](../../crates/gamepad-glyphs)
+connected before anyone touches one), and the [`gamepad-glyphs`](https://crates.io/crates/gamepad-glyphs)
 crate tells its family from the USB IDs and the name. The icons are drawn by that crate as SVG and
 rasterized by `zeebx-qt-core` at the size they are shown: `image://zeebx/glyph/<family>/<button>/<px>`.
 
-The crate lives in this repository but is published on its own, under MIT OR Apache-2.0, for
-other projects: nothing in it may depend on Zeebx. The Z-Pad, which only Zeebx knows, is drawn by
-`zeebx-qt-core` with the crate's `badge`.
+The crate lives in its own repository ([rebquaker/gamepad-glyphs](https://github.com/rebquaker/gamepad-glyphs))
+and is consumed from crates.io: nothing in it depends on Zeebx. The Z-Pad, which only Zeebx knows,
+is drawn by `zeebx-qt-core` with the crate's `badge`.
 
 Steam Input hides the real pad behind a virtual Xbox 360 one; on a Steam Deck (`SteamDeck=1`)
 the HTPC shows the Deck's buttons, anywhere else the Xbox layout.

@@ -55,7 +55,7 @@ workarounds = ["ring"]
 [zeebx-core]
 accepted = ["GPL-2.0-or-later"]
 
-# `gamepad-glyphs` is Zeebx's too (`crates/gamepad-glyphs`, published on crates.io), under the same
+# `gamepad-glyphs` is Zeebx's too (from crates.io, `rebquaker/gamepad-glyphs`), under the same
 # license.
 [gamepad-glyphs]
 accepted = ["GPL-2.0-or-later"]

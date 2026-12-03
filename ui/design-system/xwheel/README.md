@@ -17,7 +17,7 @@ disagree, the code is right and this folder is stale — fix it in the same chan
    on the library is under 12 px, body text is 21–23 px, and a focused thing is always marked by
    the accent *and* by size, weight or a ring — never by color alone.
 2. **The controller in your hands.** Prompts show the buttons of the pad being used, drawn by
-   [`gamepad-glyphs`](../../../crates/gamepad-glyphs). Start and Select belong to the shell on every
+   [`gamepad-glyphs`](https://crates.io/crates/gamepad-glyphs). Start and Select belong to the shell on every
    screen, and a pad that is lost can never lock the interface.
 3. **The games are the color.** The palette stays quiet — dark surfaces, one accent — and the art
    carries the color: covers on the stage, the chosen cover faint behind the details.
@@ -52,7 +52,7 @@ disagree, the code is right and this folder is stale — fix it in the same chan
 | Settings | [`frontends/htpc/qml/HtpcSettings.qml`](../../../frontends/htpc/qml/HtpcSettings.qml) |
 | Details modal | [`frontends/htpc/qml/GameDetails.qml`](../../../frontends/htpc/qml/GameDetails.qml) |
 | Controller panel | [`frontends/htpc/qml/ControllerPanel.qml`](../../../frontends/htpc/qml/ControllerPanel.qml) |
-| Button icons / prompts | [`ButtonGlyph.qml`](../../../frontends/htpc/qml/ButtonGlyph.qml), [`PromptHint.qml`](../../../frontends/htpc/qml/PromptHint.qml), [`crates/gamepad-glyphs`](../../../crates/gamepad-glyphs) |
+| Button icons / prompts | [`ButtonGlyph.qml`](../../../frontends/htpc/qml/ButtonGlyph.qml), [`PromptHint.qml`](../../../frontends/htpc/qml/PromptHint.qml), [`gamepad-glyphs`](https://github.com/rebquaker/gamepad-glyphs) |
 | Color roles and palettes | [`src/ui/htpc_themes.rs`](../../../src/ui/htpc_themes.rs) (`resolve_colors`) |
 | Sounds and music | [`frontends/htpc/src/ui_audio.rs`](../../../frontends/htpc/src/ui_audio.rs) |
 | Typeface | [`frontends/htpc/assets/fonts/`](../../../frontends/htpc/assets/fonts/) (Titillium Web, SIL OFL 1.1) |

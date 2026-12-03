@@ -132,7 +132,7 @@ X-Wheel has three levels and shows them with light, not with many shadows:
 
 - **Controller buttons** — always `ButtonGlyph` / `PromptHint`, never text like "A" or "Start":
   the icon follows the pad in use (Xbox, PlayStation, Switch, Steam Deck, generic, or the Z-Pad).
-  See the [glyph sheet](../../../crates/gamepad-glyphs/sheet.png).
+  See the [glyph sheet](https://github.com/rebquaker/gamepad-glyphs/blob/main/sheet.png).
 - **Line icons** — Lucide, from the font the desktop frontend embeds (`qrc:/zeebx/lucide.ttf`):
   settings categories use `layout-grid`, `folder-open`, `monitor`, `volume-2`, `gamepad-2`,
   `settings`. Adding one means adding it to `tools/icons.py`.
