@@ -340,6 +340,17 @@ pub mod qobject {
         #[cxx_name = "invertAxis"]
         fn invert_axis(self: Pin<&mut SettingsModel>, axis: &QString, inverted: bool);
 
+        /// How far the keys push the stick while the analog modifier is held, in percent. The
+        /// keys themselves are captured like a button, into `axis:x+`, `axis:x-`... and
+        /// `analog_modifier` — see `zeebx::input::bindings::Player::bind_entry`.
+        #[qinvokable]
+        #[cxx_name = "analogModifierPercent"]
+        fn analog_modifier_percent(self: &SettingsModel) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "setAnalogModifierPercent"]
+        fn set_analog_modifier_percent(self: Pin<&mut SettingsModel>, percent: i32);
+
         /// Width over height of the controller art, or 0 without art.
         #[qinvokable]
         #[cxx_name = "artAspectRatio"]
@@ -1429,7 +1440,7 @@ impl qobject::SettingsModel {
                 .settings
                 .controls
                 .player(port)
-                .map(|player| player.sources(&button).to_vec())
+                .map(|player| player.entry_sources(&button).to_vec())
                 .unwrap_or_default();
             QString::from(&match origins.is_empty() {
                 true => emu_core.catalog.get("controls.unbound").to_string(),
@@ -1457,7 +1468,7 @@ impl qobject::SettingsModel {
 
     pub fn clear_button(mut self: Pin<&mut Self>, button: &QString) {
         let (port, button) = (self.port(), String::from(button));
-        self.with(|emu_core| emu_core.settings.controls.player_mut(port).clear(&button));
+        self.with(|emu_core| emu_core.settings.controls.player_mut(port).clear_entry(&button));
         self.as_mut().controls_changed();
     }
 
@@ -1520,7 +1531,7 @@ impl qobject::SettingsModel {
                 .settings
                 .controls
                 .player_mut(port)
-                .bind(&button, Source::key(key.name()));
+                .bind_entry(&button, Source::key(key.name()));
             None
         });
         self.as_mut().rust_mut().rejection = rejection.map(|text| (false, text));
@@ -1799,7 +1810,7 @@ impl qobject::SettingsModel {
                         changed = true;
                     }
                     Some(origin) => {
-                        emu_core.settings.controls.player_mut(port).bind(button, origin);
+                        emu_core.settings.controls.player_mut(port).bind_entry(button, origin);
                         changed = true;
                     }
                     None => {}
@@ -1918,6 +1929,21 @@ impl qobject::SettingsModel {
                 origin.invert = inverted;
             }
         });
+        self.as_mut().controls_changed();
+    }
+
+    pub fn analog_modifier_percent(&self) -> i32 {
+        let port = self.port();
+        self.with(|emu_core| {
+            let player = emu_core.settings.controls.player(port);
+            i32::from(player.map_or(50, |j| j.analog_modifier_percent))
+        })
+    }
+
+    pub fn set_analog_modifier_percent(mut self: Pin<&mut Self>, percent: i32) {
+        let port = self.port();
+        let percent = percent.clamp(1, 100) as u8;
+        self.with(|emu_core| emu_core.settings.controls.player_mut(port).analog_modifier_percent = percent);
         self.as_mut().controls_changed();
     }
 

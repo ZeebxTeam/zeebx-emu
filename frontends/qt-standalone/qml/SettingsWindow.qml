@@ -1104,6 +1104,113 @@ ApplicationWindow {
                                 }
                             }
 
+                            // The sticks from keys (issue #142), the way Dolphin and PCSX2 do it:
+                            // each direction of each axis is captured like a button, into the
+                            // entry `axis:x+`, and so it takes keys and controller buttons alike.
+                            // The rules — the key wins over the stick, opposites are the center,
+                            // two keys are the diagonal — live in `Player::pad`.
+                            SectionTitle {
+                                text: window.tr("controls.axis_keys")
+                                description: window.tr("controls.axis_keys.hint")
+                            }
+                            GridLayout {
+                                id: axisKeys
+
+                                // The console's directions: on `y` and `rz` the negative is up,
+                                // as on the device.
+                                readonly property var entries: [
+                                    "axis:x-", "axis:x+", "axis:y-", "axis:y+",
+                                    "axis:z-", "axis:z+", "axis:rz-", "axis:rz+",
+                                    "analog_modifier"
+                                ]
+                                function label(entry) {
+                                    if (!entry.startsWith("axis:"))
+                                        return window.tr("button." + entry)
+                                    const axis = entry.slice(5, -1)
+                                    const positive = entry.endsWith("+")
+                                    const vertical = axis === "y" || axis === "rz"
+                                    const direction = vertical ? (positive ? "button.down" : "button.up")
+                                                               : (positive ? "button.right" : "button.left")
+                                    return window.tr("axis." + axis) + " — " + window.tr(direction)
+                                }
+
+                                Layout.fillWidth: true
+                                columns: 4
+                                columnSpacing: 12
+                                rowSpacing: 4
+
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Label {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.row: index
+                                        Layout.column: 0
+                                        text: window.dependsOn([Language.version], axisKeys.label(modelData))
+                                    }
+                                }
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Label {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.row: index
+                                        Layout.column: 1
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: window.dependsOn([cfg.version, cfg.editedPort, Language.version], cfg.buttonSources(modelData))
+                                    }
+                                }
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Button {
+                                        required property int index
+                                        required property string modelData
+                                        readonly property bool waiting: window.dependsOn([controlsTab.tick], cfg.capturing() === modelData)
+                                        Layout.row: index
+                                        Layout.column: 2
+                                        focusPolicy: Qt.NoFocus
+                                        checkable: true
+                                        checked: waiting
+                                        text: window.tr(waiting ? "controls.assigning" : "controls.assign")
+                                        onClicked: {
+                                            cfg.capture(modelData)
+                                            window.listenForKeys(keyboard)
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Button {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.row: index
+                                        Layout.column: 3
+                                        focusPolicy: Qt.NoFocus
+                                        text: window.tr("controls.clear")
+                                        onClicked: cfg.clearButton(modelData)
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Slider {
+                                    id: modifierStrength
+                                    Layout.preferredWidth: 280
+                                    from: 5
+                                    to: 100
+                                    stepSize: 5
+                                    value: window.dependsOn([cfg.version, cfg.editedPort], cfg.analogModifierPercent())
+                                    onMoved: cfg.setAnalogModifierPercent(Math.round(value))
+                                }
+                                Label {
+                                    text: window.tr("controls.analog_modifier.strength").replace("{n}", Math.round(modifierStrength.value))
+                                }
+                            }
+
                             Hint {
                                 Layout.topMargin: 12
                                 Layout.bottomMargin: 16
