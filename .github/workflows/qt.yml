@@ -8,6 +8,12 @@
 # The packages come out as `zeebx-standalone-qt-<system>-<architecture>`, the name the downloads
 # page (`docs/site.js`) recognizes as the Qt desktop. The binary is still `zeebx-qt`.
 #
+# **The HTPC interface (`frontends/htpc`, binary `zeebx-htpc`) is built in the same jobs**, as
+# `zeebx-standalone-htpc-<system>-<architecture>`, with its own installers and its own updater
+# manifest. It shares the core and the Qt bridge, so the second build costs little; and it comes
+# second, after the desktop's packages are uploaded, so a failure of its own never costs the
+# release the main interface. The shell steps both use are in `tools/ci/`.
+#
 # Qt comes from `install-qt-action`, and not from the system: Ubuntu 24.04's `apt` one is 6.4.
 #
 # **It is 6.11, and not 6.8 LTS.** `6.8.*` resolved to 6.8.3, and its `qyieldcpu.h` calls
@@ -145,13 +151,15 @@ jobs:
           cache: true
 
       # `cxx-qt-build` finds Qt through `qmake`. Saying which one avoids picking up another that
-      # happens to be on the runner image's PATH.
+      # happens to be on the runner image's PATH. Both interfaces in one `cargo build`: they share
+      # the core, the bridge (`zeebx-qt-core`) and the cache, and the second costs only its own
+      # crate.
       - name: Build
         shell: bash
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: cargo build --release --locked -p zeebx-standalone-qt
+        run: cargo build --release --locked -p zeebx-standalone-qt -p zeebx-htpc
 
       # The bridge tests, with Qt linked into the test binary.
       - name: Tests
@@ -160,35 +168,46 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_TEST_DEBUG: "0"
           QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake${{ runner.os == 'Windows' && '.exe' || '' }}
-        run: cargo test --release --locked -p zeebx-standalone-qt
+        run: cargo test --release --locked -p zeebx-standalone-qt -p zeebx-qt-core -p zeebx-htpc
 
       # `--version` doesn't open a window, but the binary with Qt linked needs to find the Qt
       # libraries to reach `main`: a DLL or a framework that doesn't load fails here, before any
       # line of ours.
-      - name: The binary opens (Linux)
+      - name: The binaries open (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          ldd ${{ matrix.binario }} | grep -i qt
-          timeout 60 ${{ matrix.binario }} --version
+          for binario in ${{ matrix.binario }} target/release/zeebx-htpc; do
+            ldd "$binario" | grep -i qt
+            timeout 60 "$binario" --version
+          done
 
-      - name: The binary opens (macOS)
+      - name: The binaries open (macOS)
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          otool -L ${{ matrix.binario }} | grep -i qt
-          perl -e 'alarm 60; exec @ARGV' ${{ matrix.binario }} --version
+          for binario in ${{ matrix.binario }} target/release/zeebx-htpc; do
+            otool -L "$binario" | grep -i qt
+            perl -e 'alarm 60; exec @ARGV' "$binario" --version
+          done
 
-      - name: The binary opens (Windows)
+      - name: The binaries open (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $prova = Start-Process -FilePath "${{ matrix.binario }}" -ArgumentList "--version" -PassThru -NoNewWindow
-          if (-not $prova.WaitForExit(60000)) { $prova.Kill(); throw "the binary hung" }
-          if ($prova.ExitCode -ne 0) { throw "the binary exited with $($prova.ExitCode)" }
+          foreach ($binario in @("${{ matrix.binario }}", "target/release/zeebx-htpc.exe")) {
+            $prova = Start-Process -FilePath $binario -ArgumentList "--version" -PassThru -NoNewWindow
+            if (-not $prova.WaitForExit(60000)) { $prova.Kill(); throw "$binario hung" }
+            if ($prova.ExitCode -ne 0) { throw "$binario exited with $($prova.ExitCode)" }
+          }
 
       - name: cargo-packager
         run: cargo install cargo-packager --locked
+
+      # ---------------------------------------------------------------------------------------
+      # `zeebx-qt`, the desktop interface. Packaged, opened, signed and uploaded **before** the
+      # HTPC is touched: a release goes out with what worked, and a broken HTPC must not take the
+      # main interface's installers down with it.
 
       # `linuxdeploy-plugin-qt` carries the Qt that `QMAKE` names, with the QML modules that
       # `QML_SOURCES_PATHS` imports. Wayland goes separately: the platform plugin
@@ -235,36 +254,11 @@ jobs:
         run: |
           set -euo pipefail
           (cd frontends/qt-standalone && cargo packager -p zeebx-standalone-qt --release --formats app)
-          app="target/pacotes/Zeebx Qt.app"
-          macdeployqt "$app" -qmldir="$GITHUB_WORKSPACE/frontends/qt-standalone/qml"
-          codesign --force --deep --sign - "$app"
-          codesign --verify --deep --strict "$app"
-          raiz=$(mktemp -d)
-          cp -R "$app" "$raiz/"
-          ln -s /Applications "$raiz/Applications"
-          # On the runner `hdiutil` sometimes fails with "Resource busy": some system service is
-          # still holding the temporary volume. Trying again after a few seconds solves it.
-          for tentativa in 1 2 3 4 5; do
-            hdiutil create -volname "Zeebx Qt" -srcfolder "$raiz" -ov -format UDZO target/pacotes/Zeebx.dmg && break
-            [[ $tentativa == 5 ]] && exit 1
-            sleep $((tentativa * 5))
-          done
-          rm -rf "$raiz"
+          bash tools/ci/macos_image.sh "Zeebx Qt" frontends/qt-standalone/qml target/pacotes/Zeebx.dmg
 
       - name: Rename
         shell: bash
-        run: |
-          cd target/pacotes
-          for arquivo in *; do
-            case "$arquivo" in
-              *-setup.exe) novo="zeebx-standalone-qt-${{ matrix.nome }}-setup.exe" ;;
-              *.AppImage)  novo="zeebx-standalone-qt-${{ matrix.nome }}.AppImage" ;;
-              *.dmg)       novo="zeebx-standalone-qt-${{ matrix.nome }}.dmg" ;;
-              *)           continue ;;
-            esac
-            mv -- "$arquivo" "$novo"
-            echo "$arquivo -> $novo"
-          done
+        run: bash tools/ci/rename_packages.sh qt ${{ matrix.nome }}
 
       # Opening the AppImage on a virtual screen catches what it is missing: a library, a plugin
       # or a QML module. The window stays open until the `timeout`; exiting earlier, or QML
@@ -273,21 +267,7 @@ jobs:
       - name: The AppImage opens
         if: runner.os == 'Linux'
         shell: bash
-        env:
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-          QT_FORCE_STDERR_LOGGING: "1"
-        run: |
-          mkdir -p "$RUNNER_TEMP/cfg/zeebx"
-          # Without the `install-qt-action` Qt on the path: the AppImage has to find its own.
-          unset LD_LIBRARY_PATH QT_PLUGIN_PATH QML2_IMPORT_PATH
-          set +e
-          XDG_CONFIG_HOME="$RUNNER_TEMP/cfg" timeout 15 xvfb-run -a \
-            target/pacotes/zeebx-standalone-qt-${{ matrix.nome }}.AppImage > abre.log 2>&1
-          saida=$?
-          set -e
-          cat abre.log
-          [ "$saida" = 124 ] || { echo "the AppImage exited with $saida before the time was up"; exit 1; }
-          if grep -iE "is not installed|could not load|failed to load" abre.log; then exit 1; fi
+        run: bash tools/ci/appimage_opens.sh target/pacotes/zeebx-standalone-qt-${{ matrix.nome }}.AppImage
 
       # The emulator's updater only installs what matches the public key embedded in it
       # (`PUBLIC_KEY` in `src/ui/updater.rs`). Each package that replaces itself gets a
@@ -300,23 +280,7 @@ jobs:
         env:
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.ZEEBX_ATUALIZADOR_CHAVE }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ""
-        run: |
-          set -euo pipefail
-          if [ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
-            echo "::warning::no ZEEBX_ATUALIZADOR_CHAVE secret: the packages go out unsigned"
-            exit 0
-          fi
-          cd target/pacotes
-          if [ "$RUNNER_OS" = "macOS" ]; then
-            # The updater unwraps the `.tar.gz` skipping the first level: the root has to be the
-            # `.app`, already with the `macdeployqt` Qt and the ad-hoc signature. Without
-            # `COPYFILE_DISABLE` macOS tar stuffs AppleDouble `._*` files inside the bundle.
-            COPYFILE_DISABLE=1 tar -czf "zeebx-standalone-qt-${{ matrix.nome }}.app.tar.gz" "Zeebx Qt.app"
-          fi
-          for pacote in *.AppImage *-setup.exe *.app.tar.gz; do
-            [ -f "$pacote" ] || continue
-            cargo packager signer sign "$pacote"
-          done
+        run: bash tools/ci/sign_packages.sh qt ${{ matrix.nome }} "Zeebx Qt"
 
       - uses: actions/upload-artifact@v6
         with:
@@ -325,14 +289,94 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      # ---------------------------------------------------------------------------------------
+      # `zeebx-htpc`, the TV interface: the same steps, its own installers and its own
+      # `latest-htpc.json`. The configuration is in `frontends/htpc/Cargo.toml`.
+
+      - name: AppImage (HTPC)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: frontends/htpc
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+          QML_SOURCES_PATHS: ${{ github.workspace }}/frontends/htpc/qml
+          EXTRA_PLATFORM_PLUGINS: libqwayland.so
+          EXTRA_QT_MODULES: waylandcompositor
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: cargo packager -p zeebx-htpc --release --formats appimage
+
+      # A folder of its own: the `zeebx-qt` one carries the QML modules of the desktop's `qml/`,
+      # and the HTPC's installer has no use for them. `frontends/htpc/Cargo.toml` points here.
+      - name: Windows installer (HTPC)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake.exe
+        run: |
+          windeployqt --release --no-translations \
+            --qmldir frontends/htpc/qml \
+            --dir target/qt-implantado-htpc target/release/zeebx-htpc.exe
+          cd frontends/htpc
+          cargo packager -p zeebx-htpc --release --formats nsis
+
+      - name: macOS image (HTPC)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          QMAKE: ${{ env.QT_ROOT_DIR }}/bin/qmake
+        run: |
+          set -euo pipefail
+          (cd frontends/htpc && cargo packager -p zeebx-htpc --release --formats app)
+          bash tools/ci/macos_image.sh "Zeebx HTPC" frontends/htpc/qml target/pacotes/Zeebx-HTPC.dmg
+
+      - name: Rename (HTPC)
+        shell: bash
+        run: bash tools/ci/rename_packages.sh htpc ${{ matrix.nome }}
+
+      - name: The AppImage opens (HTPC)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash tools/ci/appimage_opens.sh target/pacotes/zeebx-standalone-htpc-${{ matrix.nome }}.AppImage
+
+      - name: Sign for the updater (HTPC)
+        shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.ZEEBX_ATUALIZADOR_CHAVE }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ""
+        run: bash tools/ci/sign_packages.sh htpc ${{ matrix.nome }} "Zeebx HTPC"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: zeebx-standalone-htpc-${{ matrix.nome }}
+          path: target/pacotes/zeebx-standalone-htpc-*
+          if-no-files-found: error
+          retention-days: 14
+
   # The `.deb` uses the system Qt, and a Qt 6.11 binary doesn't run on an older Qt: it is
   # built against Ubuntu 24.04's, 6.4. Then it is installed on a clean Ubuntu 24.04 and Debian 13,
   # with `apt` resolving the dependencies, and opened on a virtual screen — which catches a
   # forgotten dependency or one named after a single distribution.
+  #
+  # One job per interface: the HTPC is newer, and a `.deb` of it that does not build on Qt 6.4
+  # must not take the desktop one with it.
   deb:
-    name: linux-x86_64 (deb)
+    name: linux-x86_64 (deb, ${{ matrix.interface }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - interface: qt
+            crate: zeebx-standalone-qt
+            pasta: frontends/qt-standalone
+            binario: zeebx-qt
+          - interface: htpc
+            crate: zeebx-htpc
+            pasta: frontends/htpc
+            binario: zeebx-htpc
+    env:
+      PACOTE: zeebx-standalone-${{ matrix.interface }}-linux-x86_64.deb
     steps:
       - uses: actions/checkout@v5
 
@@ -340,7 +384,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: qt-deb
+          key: qt-deb-${{ matrix.interface }}
 
       - name: Dependencies
         run: |
@@ -354,28 +398,30 @@ jobs:
         run: cargo install cargo-packager --locked
 
       - name: Package
-        working-directory: frontends/qt-standalone
+        working-directory: ${{ matrix.pasta }}
         env:
           QMAKE: /usr/bin/qmake6
         run: |
-          cargo packager -p zeebx-standalone-qt --release --formats deb
-          mv ../../target/pacotes/*.deb ../../target/pacotes/zeebx-standalone-qt-linux-x86_64.deb
+          cargo packager -p ${{ matrix.crate }} --release --formats deb
+          mv ../../target/pacotes/*.deb "../../target/pacotes/$PACOTE"
 
       - name: Install and open
+        env:
+          BINARIO: ${{ matrix.binario }}
         run: |
           for sistema in ubuntu:24.04 debian:trixie; do
             echo "::group::$sistema"
-            docker run --rm -v "$PWD/target/pacotes":/p:ro "$sistema" bash -c '
+            docker run --rm -e PACOTE -e BINARIO -v "$PWD/target/pacotes":/p:ro "$sistema" bash -c '
               set -e
               export DEBIAN_FRONTEND=noninteractive
               apt-get update -qq
-              apt-get install -y -qq /p/zeebx-standalone-qt-linux-x86_64.deb
+              apt-get install -y -qq "/p/$PACOTE"
               apt-get install -y -qq xvfb xauth libgl1-mesa-dri > /dev/null
-              if ldd /usr/bin/zeebx-qt | grep "not found"; then exit 1; fi
+              if ldd "/usr/bin/$BINARIO" | grep "not found"; then exit 1; fi
               mkdir -p /tmp/cfg/zeebx
               set +e
               XDG_CONFIG_HOME=/tmp/cfg LANG=C.UTF-8 QT_FORCE_STDERR_LOGGING=1 \
-                timeout 15 xvfb-run -a zeebx-qt > /tmp/abre.log 2>&1
+                timeout 15 xvfb-run -a "$BINARIO" > /tmp/abre.log 2>&1
               saida=$?
               set -e
               cat /tmp/abre.log
@@ -387,7 +433,7 @@ jobs:
 
       - uses: actions/upload-artifact@v6
         with:
-          name: zeebx-standalone-qt-linux-x86_64-deb
-          path: target/pacotes/zeebx-standalone-qt-linux-x86_64.deb
+          name: zeebx-standalone-${{ matrix.interface }}-linux-x86_64-deb
+          path: target/pacotes/zeebx-standalone-${{ matrix.interface }}-linux-x86_64.deb
           if-no-files-found: error
           retention-days: 14

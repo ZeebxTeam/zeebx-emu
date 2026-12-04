@@ -7,6 +7,7 @@
 # The names say which format is which:
 #
 #   zeebx-standalone-qt-linux-x86_64.deb     the emulator with the Qt interface, the main one, to install
+#   zeebx-standalone-htpc-linux-x86_64.deb   the emulator with the TV interface, for the living room
 #   zeebx-headless-linux-x86_64.zip          the binary without an interface, for those with their own frontend
 #   zeebx-android-arm64-v8a.apk              the Android app
 #   zeebx-ios-simulator.zip                  the iOS app, for the simulator, with the readme
@@ -622,8 +623,8 @@ jobs:
           done
           echo "there is no note for $tag in docs/patch-notes/; the release goes out with the commit list"
 
-      # The `latest-qt.json` the interface's updater reads in this release. The `.sig` files go
-      # into it and leave the folder.
+      # The `latest-qt.json` and `latest-htpc.json` each interface's updater reads in this
+      # release. The `.sig` files go into them and leave the folder.
       - name: The updater manifests
         run: python3 tools/update_manifest.py pacotes "${{ inputs.versao || github.ref_name }}"
 

@@ -13,8 +13,8 @@
 # and a tag with none is worth 0.0.0: they do not see it. See `NIGHTLY_TAG` in
 # `src/ui/updater.rs`, which is also where the rule for "is this build newer" lives.
 #
-# **Only the Qt packages.** They are the only ones with an updater, and so the only ones a channel
-# means anything to. The APK, the IPA, the cores and the Vita app still come out on the tag.
+# **Only the Qt packages**, the desktop's and the HTPC's. They are the only ones with an updater, and
+# so the only ones a channel means anything to. The APK, the IPA, the cores and the Vita app still come out on the tag.
 #
 # A scheduled workflow runs on the default branch, which here is `development`: that is the branch
 # a nightly is of. GitHub turns schedules off after 60 days without a commit to the repository,
@@ -102,10 +102,14 @@ jobs:
       - name: The updater manifest
         run: |
           python3 tools/update_manifest.py pacotes nightly "${{ needs.decide.outputs.nome }}"
-          test -f pacotes/latest-qt.json || {
-            echo "no signed package: a nightly nobody can install is not published"
-            exit 1
-          }
+          # Both interfaces, for the same reason as the four systems: a nightly announced to the
+          # HTPC with nothing it can install would fail on every TV.
+          for manifesto in latest-qt.json latest-htpc.json; do
+            test -f "pacotes/$manifesto" || {
+              echo "no signed package for $manifesto: a nightly nobody can install is not published"
+              exit 1
+            }
+          done
 
       # The old release goes, with its tag, and the new one is created on this commit. Between
       # the two there is no nightly, and the updater reads that as "nothing new" — which is true
@@ -120,7 +124,8 @@ jobs:
 
           **This is not a release.** It has what is coming, before anyone has checked that it
           works: expect it to break, and keep a copy of your saves. To receive it from inside the
-          emulator, choose the nightly channel under Settings, Updates; to stop, choose stable.
+          emulator, choose the nightly channel under Settings, Updates (in the HTPC, the Updates tab of the
+          settings); to stop, choose stable.
 
           The released versions are on the [releases page](https://github.com/${GITHUB_REPOSITORY}/releases/latest).
           EOF

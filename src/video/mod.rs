@@ -1,6 +1,8 @@
 //! The graphics output: from the console framebuffer to the OpenGL ES rasterizer.
 
 pub mod atc;
+// No gate: reading QXEngine's files needs nothing from the host.
+pub mod qx;
 #[cfg(feature = "gpu")]
 pub mod context;
 #[cfg(feature = "gl")]

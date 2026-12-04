@@ -30,8 +30,12 @@ frontends/
   switch/                 the static `.a` that ROMBundler links
   vita/                   the static `.a` that the Vita's RetroArch links
   vita-standalone/        the VPK that opens on its own, without RetroArch
+  htpc/                   the `zeebx-htpc` binary: 10-foot, gamepad-first, Qt Quick
+  qt-core/                the Qt bridge both Qt frontends share
 tools/              Python scripts: catalog, scan, core installation
 docs/               documentation; `patch-notes/` keeps each version's notes
+ui/design-system/    design systems: `xwheel/`, the HTPC's built-in theme (tokens, components,
+                    motion, sound) — keep it in step with the QML it describes
 assets/             icons, fonts and `lang/` — the built-in languages
 ```
 

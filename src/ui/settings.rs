@@ -360,6 +360,131 @@ pub struct Settings {
     /// The version in which the startup notice was dismissed for good. Another version shows it again.
     #[serde(rename = "aviso_dispensado_na_versao")]
     pub notice_dismissed_in_version: Option<String>,
+    /// Preferences for the dedicated HTPC / 10-foot interface (`zeebx-htpc`).
+    ///
+    /// Stored in the same `settings.json` so both `zeebx-qt` and `zeebx-htpc` share the library,
+    /// emulation, audio, input and save settings while keeping TV-only choices separate from the
+    /// desktop window geometry.
+    pub htpc: HtpcSettings,
+    /// The games marked as favorites, by [`crate::library::game_key`] — the ClassID when the game
+    /// has one —, so renaming or moving a package keeps the mark. In the shared file and not under
+    /// `htpc`: they are the player's, whichever interface marked them.
+    pub favorites: std::collections::BTreeSet<String>,
+}
+
+/// Preferences specific to the HTPC frontend (`zeebx-htpc`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HtpcSettings {
+    /// Active HTPC theme key (`"xwheel"` by default, or the folder name of an external theme in
+    /// `htpc-themes/`).
+    pub theme: String,
+    /// Per-theme color overrides, keyed by HTPC theme id.
+    ///
+    /// Keeps each HTPC theme's palette and optional accent color independent so switching between
+    /// community themes preserves the user's color choice for each one.
+    pub theme_colors: std::collections::BTreeMap<String, HtpcThemeColors>,
+    /// Controller button prompt style shown in the footer and dialogs.
+    pub prompts: PromptStyle,
+    /// Gamepad shortcut that toggles the in-game Quick Menu without colliding with the Zeebo's
+    /// `HOME` button.
+    pub quick_menu: QuickMenuCombo,
+    /// Safe-area margin for TVs with overscan, as a percentage of the screen (0..=8).
+    pub overscan_percent: u8,
+    /// Play subtle navigation feedback sounds in the HTPC interface.
+    pub ui_sounds: bool,
+    /// Volume of those sounds, 0..=100.
+    pub ui_sound_volume: u8,
+    /// Play the background music in the library (never during a game).
+    pub music: bool,
+    /// Volume of the background music, 0..=100.
+    pub music_volume: u8,
+    /// Show the controllers' battery as a percentage next to its icon. Off: the icon and its
+    /// color say enough from the couch.
+    pub battery_percent: bool,
+}
+
+impl Default for HtpcSettings {
+    fn default() -> Self {
+        Self {
+            theme: crate::ui::htpc_themes::DEFAULT_THEME_ID.to_string(),
+            theme_colors: std::collections::BTreeMap::new(),
+            prompts: PromptStyle::Auto,
+            quick_menu: QuickMenuCombo::L3R3,
+            overscan_percent: 0,
+            ui_sounds: true,
+            ui_sound_volume: 70,
+            music: true,
+            music_volume: 35,
+            battery_percent: false,
+        }
+    }
+}
+
+/// Color configuration stored per HTPC theme.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HtpcThemeColors {
+    /// Palette key: `None` uses the theme's default palette, `"global"` follows `Settings::theme`,
+    /// or any key from the HTPC theme's own `palettes` or `temas/*.json`.
+    pub palette: Option<String>,
+    /// Optional `#rrggbb` accent override for focus rings, highlights and primary buttons.
+    pub accent: Option<String>,
+}
+
+/// Button prompt icons/labels shown across the HTPC interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptStyle {
+    /// Follow the controller that was used last: its family is detected by `gamepad-glyphs`.
+    #[default]
+    Auto,
+    Xbox,
+    PlayStation,
+    Nintendo,
+    ZPad,
+}
+
+impl PromptStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Xbox,
+        Self::PlayStation,
+        Self::Nintendo,
+        Self::ZPad,
+    ];
+
+    pub fn key_id(self) -> &'static str {
+        match self {
+            Self::Auto => "htpc.prompts.auto",
+            Self::Xbox => "htpc.prompts.xbox",
+            Self::PlayStation => "htpc.prompts.playstation",
+            Self::Nintendo => "htpc.prompts.nintendo",
+            Self::ZPad => "htpc.prompts.zpad",
+        }
+    }
+}
+
+/// Controller combination that opens the in-game Quick Menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickMenuCombo {
+    #[default]
+    L3R3,
+    StartSelect,
+    Guide,
+}
+
+impl QuickMenuCombo {
+    pub const ALL: [Self; 3] = [Self::L3R3, Self::StartSelect, Self::Guide];
+
+    pub fn key_id(self) -> &'static str {
+        match self {
+            Self::L3R3 => "htpc.quick_combo.l3_r3",
+            Self::StartSelect => "htpc.quick_combo.start_select",
+            Self::Guide => "htpc.quick_combo.guide",
+        }
+    }
 }
 
 /// The game window's keys that can be changed, by the mapping's key name (`F9`).
@@ -958,10 +1083,24 @@ impl Settings {
         // default of a new field is not always empty.
         settings.controls.adopt();
         settings.adopt_legacy_limit();
+        settings.adopt_legacy_htpc_theme();
         if let Some(json_text) = &json_text {
             settings.adopt_new_shortcuts(json_text, path);
         }
         settings
+    }
+
+    /// The built-in HTPC theme was called `zwheel-hd` before it became X-Wheel: a file that names
+    /// it gets the new id, and its colors move with it. Without this, the theme would still open —
+    /// an unknown id falls back to the built-in one — but its palette and accent would be lost.
+    fn adopt_legacy_htpc_theme(&mut self) {
+        use crate::ui::htpc_themes::{DEFAULT_THEME_ID, LEGACY_DEFAULT_THEME_ID};
+        if self.htpc.theme == LEGACY_DEFAULT_THEME_ID {
+            self.htpc.theme = DEFAULT_THEME_ID.to_string();
+        }
+        if let Some(colors) = self.htpc.theme_colors.remove(LEGACY_DEFAULT_THEME_ID) {
+            self.htpc.theme_colors.entry(DEFAULT_THEME_ID.to_string()).or_insert(colors);
+        }
     }
 
     /// A new shortcut arrives without a key for anyone who already uses its default key on a
@@ -1192,10 +1331,51 @@ mod tests {
             },
             updates: Updates { on_launch: false, channel: UpdateChannel::Nightly },
             notice_dismissed_in_version: Some("0.1.0".into()),
+            htpc: HtpcSettings {
+                theme: "xwheel".into(),
+                theme_colors: [(
+                    "xwheel".to_string(),
+                    HtpcThemeColors {
+                        palette: Some("azul".into()),
+                        accent: Some("#e8531e".into()),
+                    },
+                )]
+                .into(),
+                prompts: PromptStyle::PlayStation,
+                quick_menu: QuickMenuCombo::StartSelect,
+                overscan_percent: 2,
+                ui_sounds: false,
+                ui_sound_volume: 40,
+                music: false,
+                music_volume: 80,
+                battery_percent: true,
+            },
+            favorites: ["01081970".to_string(), "zeebx_golf".to_string()].into(),
         };
         settings.save_to(&path).unwrap();
 
         assert_eq!(Settings::load_from(&path), settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file from before X-Wheel names its old id: it gets the new one, colors included.
+    #[test]
+    fn the_old_htpc_theme_id_becomes_xwheel() {
+        let dir = std::env::temp_dir().join(format!("zeebx-htpc-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r##"{ "htpc": { "theme": "zwheel-hd", "theme_colors": { "zwheel-hd": { "accent": "#22c55e" } } } }"##,
+        )
+        .unwrap();
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.htpc.theme, "xwheel");
+        assert_eq!(settings.htpc.theme_colors["xwheel"].accent.as_deref(), Some("#22c55e"));
+        assert!(!settings.htpc.theme_colors.contains_key("zwheel-hd"));
+        // A community theme keeps its id.
+        std::fs::write(&path, r#"{ "htpc": { "theme": "minimal-grid" } }"#).unwrap();
+        assert_eq!(Settings::load_from(&path).htpc.theme, "minimal-grid");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

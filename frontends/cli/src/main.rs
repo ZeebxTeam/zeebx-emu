@@ -918,7 +918,7 @@ fn run(path: &str, options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let urls = machine.web_requests();
     if !urls.is_empty() {
         println!(
-            "network:   the game requested {} address(es) through IWeb",
+            "network:   {} line(s) the game asked of IWeb",
             urls.len()
         );
         for url in &urls {

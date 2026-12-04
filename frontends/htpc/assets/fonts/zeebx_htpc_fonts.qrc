@@ -1,0 +1,14 @@
+<!DOCTYPE RCC>
+<!-- The interface's typeface, under `qrc:/zeebx-htpc/fonts/` (see `FONTS` in `src/main.rs`).
+     A `.qrc` of its own, with a name of its own: `cxx-qt-build` names the ones it generates
+     `resources_0`, `resources_1`…, the same in every crate, and with `zeebx-qt-core`'s one of the
+     two initializers was dropped at link time — the logo (`qrc:/zeebx/zeebx.png`) disappeared. -->
+<RCC version="1.0">
+    <qresource prefix="/zeebx-htpc/fonts">
+        <file>TitilliumWeb-Light.ttf</file>
+        <file>TitilliumWeb-Regular.ttf</file>
+        <file>TitilliumWeb-SemiBold.ttf</file>
+        <file>TitilliumWeb-Bold.ttf</file>
+        <file>TitilliumWeb-Black.ttf</file>
+    </qresource>
+</RCC>

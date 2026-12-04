@@ -42,6 +42,38 @@ pub struct AxisSource {
     pub invert: bool,
 }
 
+/// The keys — or buttons — that push one console axis, each direction on its own.
+///
+/// It is how a keyboard drives a stick (issue #142), the way Dolphin and PCSX2 do it: every half
+/// of the axis takes its own list of sources. It sits **beside** [`AxisSource`], not in its place:
+/// that one carries a host stick's whole travel, and the two coexist on the same axis — see
+/// [`Player::pad`] for which one wins.
+///
+/// The directions are the **console's**: `negative` on `y` is up, as on the device.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AxisKeys {
+    pub negative: Vec<Source>,
+    pub positive: Vec<Source>,
+}
+
+impl AxisKeys {
+    fn sources_mut(&mut self, positive: bool) -> &mut Vec<Source> {
+        match positive {
+            true => &mut self.positive,
+            false => &mut self.negative,
+        }
+    }
+}
+
+/// The entry of a player's mapping that holds the analog modifier key, as `turbo` holds the turbo
+/// key. [`Pad::button_by_name`] does not know it, so it presses nothing in the game.
+pub const ANALOG_MODIFIER: &str = "analog_modifier";
+
+/// How an entry names one direction of an axis on the controls screen: `axis:x+`. See
+/// [`Player::bind_entry`].
+pub const AXIS_ENTRY: &str = "axis:";
+
 impl AxisSource {
     fn new(name: &str, invert: bool) -> Self {
         Self {
@@ -167,6 +199,13 @@ pub struct Player {
     #[serde(default)]
     #[serde(rename = "direcional_nos_eixos")]
     pub dpad_to_axes: bool,
+    /// The keys that push each console axis, by the axis's name. Empty by default: any layout
+    /// for two sticks would collide with the factory keys. See [`AxisKeys`].
+    #[serde(default)]
+    pub axis_keys: BTreeMap<String, AxisKeys>,
+    /// How far the keys push the stick while [`ANALOG_MODIFIER`] is held, in percent.
+    #[serde(default = "default_analog_modifier_percent")]
+    pub analog_modifier_percent: u8,
     /// The calibration of the motion sensor that feeds this port, for the Boomerang.
     #[serde(default)]
     #[serde(rename = "calibracao_movimento")]
@@ -179,6 +218,10 @@ pub struct Player {
     #[serde(default = "default_turbo_button")]
     #[serde(rename = "botao_do_turbo")]
     pub turbo_button: String,
+}
+
+fn default_analog_modifier_percent() -> u8 {
+    50
 }
 
 fn default_turbo_button() -> String {
@@ -289,6 +332,8 @@ impl Default for Player {
             // controller's stick or the D-pad with `dpad_to_axes` on.
             axes: BTreeMap::new(),
             dpad_to_axes: false,
+            axis_keys: BTreeMap::new(),
+            analog_modifier_percent: default_analog_modifier_percent(),
             motion_calibration: MotionCalibration::default(),
             turbo: TurboMode::Off,
             turbo_button: default_turbo_button(),
@@ -551,6 +596,73 @@ impl Player {
         self.buttons.remove(button);
     }
 
+    /// One direction of a console axis written as an entry, `axis:x+` or `axis:rz-`. `None` for
+    /// a button's entry, and for an axis the console does not have.
+    pub fn axis_direction(entry: &str) -> Option<(&'static str, bool)> {
+        let direction = entry.strip_prefix(AXIS_ENTRY)?;
+        let (axis, positive) = match direction.strip_suffix('+') {
+            Some(axis) => (axis, true),
+            None => (direction.strip_suffix('-')?, false),
+        };
+        let axis = input::AXIS_NAMES.into_iter().find(|name| *name == axis)?;
+        Some((axis, positive))
+    }
+
+    /// The sources of an entry: a button's, or one axis direction's.
+    pub fn entry_sources(&self, entry: &str) -> &[Source] {
+        match Self::axis_direction(entry) {
+            Some((axis, positive)) => self.axis_key_sources(axis, positive),
+            None => self.sources(entry),
+        }
+    }
+
+    /// Binds `source` to an entry. An `axis:` entry the console has no axis for binds nothing.
+    pub fn bind_entry(&mut self, entry: &str, source: Source) {
+        match Self::axis_direction(entry) {
+            Some((axis, positive)) => self.bind_axis_key(axis, positive, source),
+            None if entry.starts_with(AXIS_ENTRY) => {}
+            None => self.bind(entry, source),
+        }
+    }
+
+    pub fn clear_entry(&mut self, entry: &str) {
+        match Self::axis_direction(entry) {
+            Some((axis, positive)) => self.clear_axis_key(axis, positive),
+            None => self.clear(entry),
+        }
+    }
+
+    /// The sources that push `axis` toward `positive`, or nothing.
+    pub fn axis_key_sources(&self, axis: &str, positive: bool) -> &[Source] {
+        let Some(keys) = self.axis_keys.get(axis) else {
+            return &[];
+        };
+        match positive {
+            true => &keys.positive,
+            false => &keys.negative,
+        }
+    }
+
+    /// Binds `source` to one direction of `axis`, without repeating what is already there.
+    pub fn bind_axis_key(&mut self, axis: &str, positive: bool, source: Source) {
+        let sources = self.axis_keys.entry(axis.to_string()).or_default().sources_mut(positive);
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+
+    /// Unbinds everything from one direction of `axis`. An axis left with no key at all leaves
+    /// the map, so a cleared mapping is saved the same as one never made.
+    pub fn clear_axis_key(&mut self, axis: &str, positive: bool) {
+        let Some(keys) = self.axis_keys.get_mut(axis) else {
+            return;
+        };
+        keys.sources_mut(positive).clear();
+        if keys.negative.is_empty() && keys.positive.is_empty() {
+            self.axis_keys.remove(axis);
+        }
+    }
+
     /// Builds the controller state: `active` says whether a source is triggered, and `analog`
     /// gives the travel of a host controller axis, from -1 to 1.
     pub fn pad(
@@ -569,7 +681,8 @@ impl Player {
         }
         // The D-pad mirror, when on, runs **before** the analog loop. It writes zero at rest —
         // that is how the stick returns to center when the direction is released —, and the one
-        // with the last word has to be the real stick, when it is outside the dead zone.
+        // with the last word has to be the real stick, when it is outside the dead zone, or the
+        // keys bound to that axis, when one is held.
         if self.dpad_to_axes {
             pad.mirror_dpad_on_axes();
         }
@@ -592,7 +705,44 @@ impl Player {
             }
             pad.set_axis(index, (value * input::AXIS_RANGE as f32) as i32);
         }
+        // The keys bound to the axes come last: an axis with any of its keys held is the keys',
+        // over the real stick and the mirror; with none held, it is left to them as it was.
+        for (index, travel) in self.keyed_axes(&active).into_iter().enumerate() {
+            if let Some(travel) = travel {
+                pad.set_axis(index, (travel * input::AXIS_RANGE as f32).round() as i32);
+            }
+        }
         pad
+    }
+
+    /// The travel the keys give each console axis, from -1 to 1, or `None` where none of that
+    /// axis's keys is held.
+    ///
+    /// Both directions at once is the axis at rest: deciding by the last key pressed would need
+    /// memory between frames, and [`Self::pad`] has none.
+    ///
+    /// **Two keys on the same stick are the corner of a square**, each axis at its end, and not
+    /// the rim of a circle a real stick would reach. It was a circle first, and a measurement undid
+    /// it: Rally Master Pro does not steer below about three quarters of the travel, and with
+    /// `1/√2` on each axis, up and right did not turn the car at all. A key is digital, and the
+    /// game reads each axis on its own: the square is what guarantees a key always reaches the end.
+    fn keyed_axes(&self, active: &impl Fn(&Source) -> bool) -> [Option<f32>; 4] {
+        let mut travel: [Option<f32>; 4] = std::array::from_fn(|index| {
+            let axis = input::AXIS_NAMES[index];
+            let negative = self.axis_key_sources(axis, false).iter().any(active);
+            let positive = self.axis_key_sources(axis, true).iter().any(active);
+            match (negative, positive) {
+                (false, false) => None,
+                (true, false) => Some(-1.0),
+                (false, true) => Some(1.0),
+                (true, true) => Some(0.0),
+            }
+        });
+        if self.sources(ANALOG_MODIFIER).iter().any(active) {
+            let strength = f32::from(self.analog_modifier_percent.min(100)) / 100.0;
+            travel = travel.map(|value| value.map(|value| value * strength));
+        }
+        travel
     }
 }
 
@@ -1165,5 +1315,151 @@ mod tests {
         let mut controls = Controls { players: vec![mapped] };
         controls.adopt();
         assert!(!controls.players[0].buttons["up"].contains(&Source::button("WiiUp")));
+    }
+
+    /// The left stick on `J`/`L` and `I`/`K` — keys the factory layout leaves free, so pressing
+    /// them presses no console button.
+    fn with_stick_keys(mut player: Player) -> Player {
+        player.bind_axis_key("x", false, Source::key("J"));
+        player.bind_axis_key("x", true, Source::key("L"));
+        player.bind_axis_key("y", false, Source::key("I"));
+        player.bind_axis_key("y", true, Source::key("K"));
+        player
+    }
+
+    fn held(keys: &[&str]) -> impl Fn(&Source) -> bool {
+        let keys: Vec<Source> = keys.iter().map(|key| Source::key(key)).collect();
+        move |source| keys.contains(source)
+    }
+
+    fn left_stick_x(value: f32) -> impl Fn(&str) -> Option<f32> {
+        move |axis| (axis == "LeftStickX").then_some(value)
+    }
+
+    /// Issue #142: whoever has no controller had no way to move a stick that Quake and Rally
+    /// Master Pro require.
+    #[test]
+    fn a_key_pushes_the_stick_all_the_way() {
+        let player = with_stick_keys(Player::default());
+        assert_eq!(player.pad(held(&["L"]), |_| None).axes[0], input::AXIS_RANGE);
+        assert_eq!(player.pad(held(&["J"]), |_| None).axes[0], -input::AXIS_RANGE);
+        // The keys are bound in the console's terms: up is the negative `Y`, as on the device.
+        assert_eq!(player.pad(held(&["I"]), |_| None).axes[1], -input::AXIS_RANGE);
+        assert_eq!(player.pad(held(&[]), |_| None).axes, [0; 4]);
+    }
+
+    #[test]
+    fn the_factory_mappings_have_no_axis_keys() {
+        assert!(Player::default().axis_keys.is_empty());
+        assert!(Player::with_gamepad("Controle".into()).axis_keys.is_empty());
+    }
+
+    #[test]
+    fn the_key_beats_the_stick_and_the_stick_is_back_without_it() {
+        let player = with_stick_keys(Player::with_gamepad("Controle".into()));
+        assert_eq!(player.pad(held(&["J"]), left_stick_x(0.5)).axes[0], -input::AXIS_RANGE);
+        assert_eq!(player.pad(held(&[]), left_stick_x(0.5)).axes[0], input::AXIS_RANGE / 2);
+    }
+
+    /// Both directions at once is a stick at rest — and it says so over the real stick, because
+    /// the keys of that axis are held.
+    #[test]
+    fn opposite_keys_leave_the_axis_at_rest() {
+        let player = with_stick_keys(Player::with_gamepad("Controle".into()));
+        assert_eq!(player.pad(held(&["J", "L"]), left_stick_x(0.5)).axes[0], 0);
+    }
+
+    /// Two keys are the corner of a square, not the rim of a circle: each axis goes to its end.
+    /// Rally Master Pro does not steer below about three quarters of the travel, and with the
+    /// circle's `1/√2` the diagonal did not turn the car — see `docs/implementation/09-input.md`.
+    #[test]
+    fn a_diagonal_from_keys_pushes_both_axes_to_the_end() {
+        let player = with_stick_keys(Player::default());
+        let pad = player.pad(held(&["L", "I"]), |_| None);
+        assert_eq!(pad.axes[0], input::AXIS_RANGE);
+        assert_eq!(pad.axes[1], -input::AXIS_RANGE);
+    }
+
+    /// The modifier is the keyboard's way to walk instead of run: it shortens what the keys push,
+    /// and the real stick, which already has every intermediate position, is left alone.
+    #[test]
+    fn the_modifier_shortens_the_keys_and_not_the_stick() {
+        let mut player = with_stick_keys(Player::with_gamepad("Controle".into()));
+        player.bind(ANALOG_MODIFIER, Source::key("B"));
+        assert_eq!(player.pad(held(&["L", "B"]), |_| None).axes[0], input::AXIS_RANGE / 2);
+        assert_eq!(player.pad(held(&["B"]), left_stick_x(0.5)).axes[0], input::AXIS_RANGE / 2);
+        let diagonal = player.pad(held(&["L", "I", "B"]), |_| None);
+        assert_eq!((diagonal.axes[0], diagonal.axes[1]), (64, -64));
+    }
+
+    #[test]
+    fn the_modifier_strength_is_the_players() {
+        let mut player = with_stick_keys(Player::default());
+        player.bind(ANALOG_MODIFIER, Source::key("B"));
+        player.analog_modifier_percent = 25;
+        assert_eq!(player.pad(held(&["L", "B"]), |_| None).axes[0], input::AXIS_RANGE / 4);
+    }
+
+    #[test]
+    fn the_modifier_presses_no_console_button() {
+        let mut player = Player::default();
+        player.bind(ANALOG_MODIFIER, Source::key("B"));
+        assert_eq!(player.pad(held(&["B"]), |_| None).buttons, 0);
+    }
+
+    /// The mirror writes the axis too, and like the real stick it does not get the last word over
+    /// a key held on that axis.
+    #[test]
+    fn the_keys_win_over_the_dpad_mirror() {
+        let mut player = with_stick_keys(Player::default());
+        player.dpad_to_axes = true;
+        assert_eq!(player.pad(held(&["ArrowRight"]), |_| None).axes[0], input::AXIS_RANGE);
+        assert_eq!(player.pad(held(&["ArrowRight", "J"]), |_| None).axes[0], -input::AXIS_RANGE);
+    }
+
+    /// A `settings.json` written before the field existed opens with no axis keys and the
+    /// modifier at half — and what is saved comes back the same.
+    #[test]
+    fn axis_keys_survive_the_settings_file() {
+        let old: Controls = serde_json::from_str(r#"{"players":[{"ligada":true}]}"#).unwrap();
+        assert!(old.players[0].axis_keys.is_empty());
+        assert_eq!(old.players[0].analog_modifier_percent, 50);
+
+        let mut player = with_stick_keys(Player::default());
+        player.analog_modifier_percent = 30;
+        let text = serde_json::to_string(&player).unwrap();
+        assert_eq!(serde_json::from_str::<Player>(&text).unwrap(), player);
+    }
+
+    /// The controls screen captures into an **entry**: a button's name, or one direction of an
+    /// axis. Both go through the same capture, so `axis:x+` has to land on the axis and never
+    /// become a button named that way, which would be saved and press nothing.
+    #[test]
+    fn an_entry_is_a_button_or_an_axis_direction() {
+        let mut player = Player::default();
+        player.bind_entry("axis:x+", Source::key("L"));
+        player.bind_entry("axis:rz-", Source::button("North"));
+        player.bind_entry(ANALOG_MODIFIER, Source::key("B"));
+        assert_eq!(player.axis_key_sources("x", true), [Source::key("L")]);
+        assert_eq!(player.axis_key_sources("rz", false), [Source::button("North")]);
+        assert_eq!(player.entry_sources("axis:x+"), [Source::key("L")]);
+        assert_eq!(player.entry_sources(ANALOG_MODIFIER), [Source::key("B")]);
+        assert!(!player.buttons.contains_key("axis:x+"));
+
+        player.clear_entry("axis:x+");
+        assert!(player.entry_sources("axis:x+").is_empty());
+        // Not an axis of the console: nothing is bound anywhere.
+        player.bind_entry("axis:w+", Source::key("P"));
+        assert!(player.axis_keys.get("w").is_none() && !player.buttons.contains_key("axis:w+"));
+    }
+
+    #[test]
+    fn axis_keys_are_bound_once_and_cleared_per_direction() {
+        let mut player = with_stick_keys(Player::default());
+        player.bind_axis_key("x", true, Source::key("L"));
+        assert_eq!(player.axis_key_sources("x", true), [Source::key("L")]);
+        player.clear_axis_key("x", true);
+        assert!(player.axis_key_sources("x", true).is_empty());
+        assert_eq!(player.axis_key_sources("x", false), [Source::key("J")]);
     }
 }

@@ -399,7 +399,7 @@ impl UpdateTask {
 }
 
 /// Downloads and installs `release` on a thread. `manifest` is the release file that describes
-/// this frontend's packages: `latest-qt.json`. Without the `atualizador` feature (the headless,
+/// this frontend's packages: `latest-qt.json` or `latest-htpc.json`. Without the `atualizador` feature (the headless,
 /// which builds the same window) the answer is a failure, and the button does not even show up:
 /// see [`Installation::can_self_replace`].
 #[cfg(not(feature = "atualizador"))]
@@ -409,7 +409,7 @@ pub fn install(_: &Release, _: &str) -> UpdateTask {
 }
 
 /// Downloads and installs `release` on a thread. `manifest` is the release file that describes
-/// this frontend's packages: `latest-qt.json`.
+/// this frontend's packages: `latest-qt.json` or `latest-htpc.json`.
 #[cfg(feature = "atualizador")]
 pub fn install(release: &Release, manifest: &str) -> UpdateTask {
     use std::sync::{Arc, Mutex};

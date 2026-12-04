@@ -41,6 +41,8 @@ function signature is not here.
 | [29-settings-with-sidebar.md](29-settings-with-sidebar.md) | The categories in a column with icons, and each option's explanation at the bottom |
 | [30-redesign-tweaks.md](30-redesign-tweaks.md) | The Z-Wheel as home, the game down to the bottom of the window with the metrics in the corner, the Z-Pad and the Dragon on one button, and the question before closing the game |
 | [31-z-wheel-settings-screen.md](31-z-wheel-settings-screen.md) | The Z-Wheel's Setup screen option by option: what breaks, the cause measured and the order to fix it |
+| [32-htpc-frontend.md](32-htpc-frontend.md) | The dedicated `zeebx-htpc` 10-foot frontend, shared `qt-core` bridge, pluggable `htpc-themes/` and per-theme colors |
+| [33-qx-formats.md](33-qx-formats.md) | QXEngine's `.qxt`/`.qxm`/`.qxa`: the Z-Wheel's 3D stage and slides, the reader in `video::qx` and the HTPC's `ZWheelScene` |
 
 ## How to measure
 

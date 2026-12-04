@@ -330,9 +330,10 @@ function classificar(nome) {
     tipo = 'libretro';
     if (m[1] === 'wasm') { so = 'web'; arch = 'wasm'; }
     else [so, arch] = sistemaEArquitetura(m[1]);
-  } else if ((m = n.match(/^zeebx-(standalone|headless)-(?:(egui|qt)-)?(.+?)(?:-setup)?\.[a-z]+$/))) {
+  } else if ((m = n.match(/^zeebx-(standalone|headless)-(?:(egui|qt|htpc)-)?(.+?)(?:-setup)?\.[a-z]+$/))) {
     // O desktop é o `zeebx-standalone-qt-…`. Até a 0.4.2 saiu também o `zeebx-standalone-egui-…`, e
-    // o nome sem a interface é o das releases de antes da separação, que eram do egui.
+    // o nome sem a interface é o das releases de antes da separação, que eram do egui. Da 0.8.0 em
+    // diante sai também o `zeebx-standalone-htpc-…`, a interface para a TV.
     tipo = m[1] === 'standalone' ? 'app' : 'headless';
     if (tipo === 'app' && so !== 'android') interface_ = m[2] || 'egui';
     [so, arch] = sistemaEArquitetura(m[3]);
@@ -392,12 +393,14 @@ function rotuloVersao(release) {
   return release.tag === NIGHTLY ? t('nightly.rotulo', { data: data(release.data) }) : release.tag;
 }
 
+const NOME_INTERFACE = { qt: 'Qt', htpc: 'HTPC', egui: 'egui' };
+
 function descricao(a) {
   if (a.tipo === 'libretro') return t(a.so === 'web' ? 'desc.wasm' : 'desc.libretro');
   if (a.tipo === 'headless') return t('desc.headless');
   if (a.tipo === 'app' && TEXTOS.pt[`desc.${a.formato}`]) {
     const desc = t(`desc.${a.formato}`);
-    return a.interface ? `${desc} · ${a.interface === 'qt' ? 'Qt' : 'egui'}` : desc;
+    return a.interface ? `${desc} · ${NOME_INTERFACE[a.interface] || a.interface}` : desc;
   }
   return t('desc.outro');
 }
@@ -414,6 +417,7 @@ const SINONIMOS = {
   arm64: 'arm arm64 aarch64 m1 m2 m3 m4 snapdragon',
   wasm: 'wasm webassembly',
   app: 'emulador emulator standalone app aplicativo aplicacion interface',
+  htpc: 'htpc tv televisao television big picture steam deck sala living room gamepad controle',
   libretro: 'retroarch libretro core',
   headless: 'headless cli terminal config.ini frontend',
   exe: 'exe instalador installer setup',
@@ -432,7 +436,7 @@ function semAcento(s) {
 function textoDeBusca(a) {
   return semAcento([
     a.nome, rotuloSo(a.so), rotuloArch(a.so, a.arch), t(`tipo.${a.tipo}`), descricao(a),
-    SINONIMOS[a.so], SINONIMOS[a.arch], SINONIMOS[a.tipo], SINONIMOS[a.formato],
+    SINONIMOS[a.so], SINONIMOS[a.arch], SINONIMOS[a.tipo], SINONIMOS[a.formato], SINONIMOS[a.interface],
   ].filter(Boolean).join(' '));
 }
 

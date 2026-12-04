@@ -1343,7 +1343,7 @@ impl Session {
         // after asking to sync wants to see the address the game requested, not scroll to the end.
         let urls = self.machine.web_requests();
         if !urls.is_empty() {
-            lines.push("— addresses the game requested through IWeb —".to_string());
+            lines.push("— what the game asked of the network —".to_string());
             lines.extend(urls.iter().map(|url| format!("  {url}")));
         }
         let ignored = self.machine.ignored_gl();
