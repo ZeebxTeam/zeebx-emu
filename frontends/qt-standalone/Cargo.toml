@@ -16,6 +16,10 @@ publish = false
 name = "zeebx-qt"
 path = "src/main.rs"
 
+[features]
+# RetroAchievements: see the feature of the same name at the root.
+achievements = ["zeebx-qt-core/achievements"]
+
 [dependencies]
 # The shared Qt Quick bridge, GL context glue and core session logic.
 zeebx-qt-core = { path = "../qt-core" }

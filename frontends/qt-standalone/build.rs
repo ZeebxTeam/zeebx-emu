@@ -37,6 +37,8 @@ fn qt_desktop_qml() {
                 "qml/LogWindow.qml",
                 "qml/Icon.qml",
                 "qml/GameStage.qml",
+                "qml/AchievementToast.qml",
+                "qml/AchievementsPage.qml",
             ])
             .depend("QtQuick"),
     )
