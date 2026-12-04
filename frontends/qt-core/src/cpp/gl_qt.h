@@ -29,6 +29,10 @@ void gl_destroy();
 // `setDesktopFileName`; the icon in pixels applies on X11, Windows and macOS.
 void apply_icon();
 
+// Registers the fonts at `paths` (`qrc` or file paths, separated by `;`) and makes the family of
+// the first one the application's font: every `Text` without a family of its own uses it.
+void use_fonts(rust::Str paths);
+
 // The address of a GL function, for `glow`. Zero if there is none.
 std::size_t gl_function(rust::Str name);
 

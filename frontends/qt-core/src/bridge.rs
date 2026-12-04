@@ -39,6 +39,7 @@ pub mod qobject {
         fn gl_done_current();
         fn gl_destroy();
         fn apply_icon();
+        fn use_fonts(paths: &str);
         fn gl_function(name: &str) -> usize;
     }
 
@@ -225,8 +226,52 @@ pub mod qobject {
     // Without this the generated constructor passes the `QObject*` parent to the base, which
     // wants a `QQuickItem*`.
     impl cxx_qt::Initialize for GameScreen {}
+
+    // A 3D scene of the Z-Wheel: see `crate::zwheel_scene`.
+    unsafe extern "RustQt" {
+        #[qobject]
+        #[qml_element]
+        #[base = FrameItem]
+        #[qproperty(QString, folder)]
+        #[qproperty(QString, model)]
+        #[qproperty(QString, animation)]
+        /// Animation frames per second. The files do not say; the SDK's samples step one frame
+        /// per tick of the application, and 30 is the guess until it is measured in the emulator.
+        #[qproperty(f64, fps)]
+        #[qproperty(bool, playing)]
+        /// The camera: turn and tilt in degrees around the model, and 1 = framed whole.
+        #[qproperty(f64, yaw)]
+        #[qproperty(f64, pitch)]
+        #[qproperty(f64, zoom)]
+        /// Device pixels per item pixel: `Screen.devicePixelRatio`, for a sharp picture on HiDPI.
+        #[qproperty(f64, pixel_ratio, cxx_name = "pixelRatio")]
+        /// Drawing: the scene loaded and the GPU took it.
+        #[qproperty(bool, ready)]
+        /// Why it is not drawing, for the log; empty when it is or when nothing was asked for.
+        #[qproperty(QString, error)]
+        #[qproperty(i32, frames)]
+        type ZWheelScene = super::ZWheelSceneRust;
+
+        /// Moves the animation `seconds` forward (when `playing`) and draws if anything changed.
+        #[qinvokable]
+        fn advance(self: Pin<&mut Self>, seconds: f64);
+
+        #[inherit]
+        fn size(self: &Self) -> QSizeF;
+
+        #[inherit]
+        #[cxx_name = "showSceneTexture"]
+        fn show_scene_texture(self: Pin<&mut Self>, texture: u32, dest: QRectF);
+
+        #[inherit]
+        fn clear(self: Pin<&mut Self>);
+    }
+
+    impl cxx_qt::Initialize for ZWheelScene {}
 }
 
+// cxx-qt wants the Rust half of a QML type as `super::T`: the scene's lives in its own module.
+pub use crate::zwheel_scene::ZWheelSceneRust;
 use std::pin::Pin;
 
 use cxx_qt::CxxQtType;

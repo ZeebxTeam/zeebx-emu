@@ -1575,6 +1575,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gamepad-glyphs"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4f0715be645112dbccaa0af1ac98ba6014f8ccf865427fea5f0f82668a4d9936"
+dependencies = [
+ "resvg",
+]
+
+[[package]]
 name = "gethostname"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5570,7 +5579,7 @@ dependencies = [
 
 [[package]]
 name = "zeebx"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "blake3",
@@ -5597,6 +5606,7 @@ dependencies = [
  "sevenz-rust2",
  "symphonia",
  "ureq",
+ "windows-sys 0.59.0",
  "zeebx-core",
  "zip",
  "zune-jpeg",
@@ -5604,7 +5614,7 @@ dependencies = [
 
 [[package]]
 name = "zeebx-android"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "android-activity",
  "android_logger",
@@ -5620,7 +5630,7 @@ dependencies = [
 
 [[package]]
 name = "zeebx-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "winresource",
  "zeebx",
@@ -5638,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "zeebx-headless"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "egui",
  "glow",
@@ -5651,8 +5661,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeebx-htpc"
+version = "0.7.0"
+dependencies = [
+ "cpal",
+ "cxx",
+ "cxx-qt",
+ "cxx-qt-build",
+ "cxx-qt-lib",
+ "gamepad-glyphs",
+ "symphonia",
+ "winresource",
+ "zeebx",
+ "zeebx-qt-core",
+]
+
+[[package]]
 name = "zeebx-ios"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde_json",
  "zeebx",
@@ -5660,7 +5686,7 @@ dependencies = [
 
 [[package]]
 name = "zeebx-libretro"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cc",
  "glow",
@@ -5668,23 +5694,33 @@ dependencies = [
 ]
 
 [[package]]
-name = "zeebx-standalone-qt"
-version = "0.6.0"
+name = "zeebx-qt-core"
+version = "0.7.0"
 dependencies = [
  "cxx",
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "gamepad-glyphs",
  "glow",
  "qt-build-utils",
  "rfd",
- "winresource",
  "zeebx",
 ]
 
 [[package]]
+name = "zeebx-standalone-qt"
+version = "0.7.0"
+dependencies = [
+ "cxx-qt-build",
+ "winresource",
+ "zeebx",
+ "zeebx-qt-core",
+]
+
+[[package]]
 name = "zeebx-vita"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cc",
  "glow",

@@ -50,9 +50,22 @@ void FrameItem::showTexture(quint32 texture, float clipU, float clipV, QRectF de
 {
     m_source = Source::Texture;
     m_texture = texture;
+    m_opaque = true;
     m_clip = QRectF(0, 0, clipU, clipV);
     m_target = dest;
     m_smooth = smooth;
+    m_image = QImage();
+    update();
+}
+
+void FrameItem::showSceneTexture(quint32 texture, QRectF dest)
+{
+    m_source = Source::Texture;
+    m_texture = texture;
+    m_opaque = false;
+    m_clip = QRectF(0, 0, 1, 1);
+    m_target = dest;
+    m_smooth = true;
     m_image = QImage();
     update();
 }
@@ -105,12 +118,17 @@ QSGNode *FrameItem::updatePaintNode(QSGNode *old, UpdatePaintNodeData *)
         // `sourceRect` into 0-to-1 coordinates, and the rasterizer already delivers the crop in
         // those coordinates. The real size changes with the internal resolution and the 16:9
         // columns, and the core's GL 3.3 does not ask the driver for it.
-        if (node->texture() == nullptr || m_wrapped != m_texture) {
-            read_alpha_as_one(m_texture);
+        if (node->texture() == nullptr || m_wrapped != m_texture || m_wrappedOpaque != m_opaque) {
+            // A scene's alpha is its coverage, and is kept: only the game's is forced to one.
+            if (m_opaque) {
+                read_alpha_as_one(m_texture);
+            }
             auto *texture = QNativeInterface::QSGOpenGLTexture::fromNative(
-                m_texture, window(), QSize(1, 1), QQuickWindow::TextureIsOpaque);
+                m_texture, window(), QSize(1, 1),
+                m_opaque ? QQuickWindow::TextureIsOpaque : QQuickWindow::TextureHasAlphaChannel);
             node->setTexture(texture);
             m_wrapped = m_texture;
+            m_wrappedOpaque = m_opaque;
         }
         node->setSourceRect(m_clip);
     } else if (m_newImage || node->texture() == nullptr || m_wrapped != 0) {

@@ -80,6 +80,21 @@ pub mod qobject {
         #[cxx_name = "keyId"]
         fn key_id(self: &Library, line: i32) -> QString;
 
+        /// Whether the row's game is a favorite (also `item(line).favorite`).
+        #[qinvokable]
+        #[cxx_name = "isFavorite"]
+        fn is_favorite(self: &Library, line: i32) -> bool;
+
+        /// Marks or unmarks the row's game as a favorite, and says whether it is one now.
+        #[qinvokable]
+        #[cxx_name = "toggleFavorite"]
+        fn toggle_favorite(self: &Library, line: i32) -> bool;
+
+        /// The rows that are favorites, in list order.
+        #[qinvokable]
+        #[cxx_name = "favoriteLines"]
+        fn favorite_lines(self: &Library) -> QList_i32;
+
         /// What the details window shows about the row's game.
         #[qinvokable]
         fn details(self: &Library, line: i32) -> QMap_QString_QVariant;
@@ -197,6 +212,8 @@ const COVER: i32 = USER_ROLE + 4;
 const SHARP_COVER: i32 = USER_ROLE + 5;
 const LOGO: i32 = USER_ROLE + 6;
 const RATING: i32 = USER_ROLE + 7;
+/// The game's own `.mif` icon: `image://zeebx/icon/<generation>/<index>`, empty when it has none.
+const ICON: i32 = USER_ROLE + 8;
 
 /// The image frame in a grid card, portrait, in the proportion of the boxes the Z-Wheel carries
 /// (170×220). `LibraryGrid.qml` draws the card with these measurements.
@@ -242,13 +259,18 @@ fn image(address: &str) -> QImage {
     emu_core::with(|emu_core| {
         // The controller art is made on the spot, in the requested color; the rest is already in
         // memory.
-        let tinted;
-        let image = match address.starts_with("controle/") {
-            true => {
-                tinted = emu_core.controller_image(address);
-                tinted.as_ref()
-            }
-            false => emu_core.image(address),
+        let owned;
+        let image = if address.starts_with("controle/") {
+            owned = emu_core.controller_image(address);
+            owned.as_ref()
+        } else if address.starts_with("glyph/") {
+            owned = crate::glyphs::image(address);
+            owned.as_ref()
+        } else if address.starts_with("slot/") {
+            owned = emu_core.slot_image(address);
+            owned.as_ref()
+        } else {
+            emu_core.image(address)
         };
         let Some(image) = image else {
             return QImage::default();
@@ -309,6 +331,10 @@ impl qobject::Library {
                     true => text(&format!("image://zeebx/logo/{generation}/{}", class_id.unwrap_or(0))),
                     false => text(""),
                 },
+                ICON => match emu_core.games[game_index].icon.is_some() {
+                    true => text(&format!("image://zeebx/icon/{generation}/{game_index}")),
+                    false => text(""),
+                },
                 RATING => match info.is_some_and(|info| info.rating.is_some()) {
                     true => text(&format!(
                         "image://zeebx/rating/{generation}/{}",
@@ -336,6 +362,7 @@ impl qobject::Library {
             (SHARP_COVER, "sharpCover"),
             (LOGO, "logo"),
             (RATING, "rating"),
+            (ICON, "icon"),
         ] {
             roles.insert(role, QByteArray::from(name));
         }
@@ -356,10 +383,31 @@ impl qobject::Library {
             (SHARP_COVER, "sharpCover"),
             (LOGO, "logo"),
             (RATING, "rating"),
+            (ICON, "icon"),
         ] {
             item.insert(QString::from(name), self.data(&index, role));
         }
+        item.insert(QString::from("favorite"), QVariant::from(&self.is_favorite(line)));
         item
+    }
+
+    pub fn is_favorite(&self, line: i32) -> bool {
+        let Ok(line) = usize::try_from(line) else {
+            return false;
+        };
+        emu_core::with(|emu_core| emu_core.is_favorite(line))
+    }
+
+    pub fn toggle_favorite(&self, line: i32) -> bool {
+        let Ok(line) = usize::try_from(line) else {
+            return false;
+        };
+        emu_core::with(|emu_core| emu_core.toggle_favorite(line)).unwrap_or(false)
+    }
+
+    pub fn favorite_lines(&self) -> QList<i32> {
+        let lines = emu_core::with(|emu_core| emu_core.favorite_lines());
+        QList::from(lines.into_iter().map(|line| line as i32).collect::<Vec<_>>())
     }
 
     pub fn open(&self, line: i32) -> QString {

@@ -24,6 +24,7 @@ use zeebx::library::{self, Game};
 use zeebx::session::Z_WHEEL;
 use zeebx::input::bindings::Device;
 use zeebx::ui::calibration::{Calibration, Status};
+use zeebx::ui::zwheel_assets::ZWheelAssets;
 use zeebx::ui::zwheel_metadata::{self, ZWheelMetadata, GameEntry};
 use zeebx::ui::debug_panel;
 use zeebx::ui::{updater, discord};
@@ -42,7 +43,7 @@ use zeebx::video::display::Framebuffer;
 use super::bridge::qobject as gl;
 
 /// The image for games that have none: the emulator's logo, as in egui.
-const FALLBACK_IMAGE: &[u8] = include_bytes!("../../../../assets/zeebx.png");
+const FALLBACK_IMAGE: &[u8] = include_bytes!("../../../assets/zeebx.png");
 
 thread_local! {
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
@@ -188,6 +189,10 @@ pub struct Core {
     pub z_wheel: Option<PathBuf>,
     /// Covers, names, logos and descriptions the Z-Wheel carries for the games.
     pub zwheel_metadata: Option<ZWheelMetadata>,
+    /// The Z-Wheel's files, for the HTPC themes. Opened the first time one is asked for — the
+    /// desktop interface never asks — and dropped with the Z-Wheel. `Some(None)`: tried, and the
+    /// package could not be read.
+    zwheel_assets: Option<Option<ZWheelAssets>>,
     /// The image for games that have none.
     fallback: Option<Image>,
     /// Changes on every scan. It goes into the image addresses: Qt caches them by address, and
@@ -261,6 +266,7 @@ impl Core {
             search: String::new(),
             z_wheel: None,
             zwheel_metadata: None,
+            zwheel_assets: None,
             fallback: icon::decode(FALLBACK_IMAGE).ok(),
             generation: 0,
             sidecar_covers: HashMap::new(),
@@ -311,6 +317,7 @@ impl Core {
     pub fn refresh_z_wheel(&mut self) {
         self.z_wheel = library::z_wheel_for(self.settings.z_wheel_path.as_deref(), &self.games);
         self.zwheel_metadata = self.z_wheel.as_deref().and_then(ZWheelMetadata::load);
+        self.zwheel_assets = None;
         self.generation = self.generation.wrapping_add(1);
         self.rebuild_list();
     }
@@ -596,6 +603,52 @@ impl Core {
         self.zwheel_metadata.as_ref()?.info(class_id)
     }
 
+    /// The offscreen GL context shared with Qt Quick, created the first time something asks for
+    /// it — a game, or a 3D scene of the Z-Wheel. `None` when the GPU cannot provide it.
+    pub fn gl_context(&mut self) -> Option<Arc<glow::Context>> {
+        if self.gl.is_none() {
+            match qt_context() {
+                Ok((context, gpu)) => {
+                    self.gl = Some(context);
+                    self.gpu = Some(gpu);
+                }
+                Err(error) => eprintln!("{error}"),
+            }
+        }
+        self.gl.clone()
+    }
+
+    /// The folder of the row's game's stage scene in the Z-Wheel (`assets/stage_slides/<id>`),
+    /// for the featured games that have one.
+    pub fn zwheel_scene_folder(&self, line: usize) -> Option<String> {
+        self.info(line)?.scene.clone()
+    }
+
+    /// The Z-Wheel's file at `relative` (to its module folder), on disk. See
+    /// [`zeebx::ui::zwheel_assets`].
+    pub fn zwheel_asset(&mut self, relative: &str) -> Option<PathBuf> {
+        let package = self.z_wheel.as_deref()?;
+        self.zwheel_assets
+            .get_or_insert_with(|| ZWheelAssets::open(package))
+            .as_mut()?
+            .path(relative)
+    }
+
+    /// The file `name` in the Z-Wheel's folder for the row's game: its box art folder, or with
+    /// `scene` its stage scene's. `None` for a game the Z-Wheel does not know or has no scene for.
+    pub fn zwheel_game_asset(&mut self, line: usize, scene: bool, name: &str) -> Option<PathBuf> {
+        let info = self.info(line)?;
+        let folder = match scene {
+            true => info.scene.clone()?,
+            false => info.folder.clone(),
+        };
+        // The name alone: a theme asks for a file of the game's folder, not for a way out of it.
+        if name.contains(['/', '\\']) {
+            return None;
+        }
+        self.zwheel_asset(&format!("{folder}/{name}"))
+    }
+
     /// The image of the game at index `index` in `games`. See [`zwheel_metadata::game_image`].
     pub fn cover(&mut self, index: usize) -> Option<&Image> {
         let game = self.games.get(index)?;
@@ -615,10 +668,131 @@ impl Core {
         let key_id: usize = key_id.parse().ok()?;
         match kind {
             "cover" => self.cover(key_id),
+            "icon" => self.games.get(key_id)?.icon.as_ref(),
             "logo" => self.zwheel_metadata.as_ref()?.info(key_id as u32)?.logo.as_ref(),
             "rating" => self.zwheel_metadata.as_ref()?.info(key_id as u32)?.rating.as_ref(),
             _ => None,
         }
+    }
+
+    /// The thumbnail of save-state slot `slot/<serial>/<slot_index>` for the currently open game,
+    /// decoded from RGB565 into RGBA8888 for QML's `image://zeebx/…` provider.
+    pub fn slot_image(&self, address: &str) -> Option<Image> {
+        let mut parts = address.split('/');
+        let ("slot", _serial, slot_str) = (parts.next()?, parts.next()?, parts.next()?) else {
+            return None;
+        };
+        let slot: usize = slot_str.parse().ok()?;
+        let id = self.running_game.as_ref()?.session().content()?;
+        let slots = save_slots::list(&zeebx::config::config_dir(), id.as_str());
+        let thumb = slots.get(slot)?.as_ref()?.thumbnail.as_ref()?;
+        Some(Image {
+            width: thumb.width,
+            height: thumb.height,
+            rgba: thumb.to_rgba(),
+        })
+    }
+
+    /// Whether a game session is currently open.
+    pub fn is_game_open(&self) -> bool {
+        self.running_game.is_some()
+    }
+
+    /// Cover URL (`image://zeebx/cover/...`) for the currently open game, or empty if not in library.
+    pub fn running_game_cover(&self) -> String {
+        let Some(session) = self.running_game.as_ref().map(|r| r.session()) else {
+            return String::new();
+        };
+        let class_id = session.class_id();
+        if let Some(index) = self.games.iter().position(|g| g.clsid == Some(class_id)) {
+            return format!("image://zeebx/cover/{}/{index}", self.generation);
+        }
+        if let Some(open_path) = &self.open_path
+            && let Some(index) = self.games.iter().position(|g| &g.path == open_path)
+        {
+            return format!("image://zeebx/cover/{}/{index}", self.generation);
+        }
+        String::new()
+    }
+
+    /// Explicitly sets the open game's paused state (idempotent, unlike [`Core::toggle_pause`]).
+    pub fn set_paused(&mut self, paused: bool) {
+        if self.paused() != paused {
+            self.toggle_pause();
+        }
+    }
+
+    /// The device kind currently configured on port 0 (Player 1).
+    pub fn port0_device(&self) -> Device {
+        self.settings
+            .controls
+            .player(0)
+            .map(|p| p.device_kind)
+            .unwrap_or(Device::ZPad)
+    }
+
+    /// Switches port 0 between Z-Pad and Boomerang, saves settings, and notifies the active session.
+    pub fn set_port0_device(&mut self, device: Device) {
+        let player = self.settings.controls.player_mut(0);
+        player.enabled = true;
+        player.device_kind = device;
+        self.save_settings_file();
+        self.ports_changed();
+    }
+
+    /// The key a list row's favorite mark is stored under: [`zeebx::library::game_key`], from
+    /// the ClassID the scan already read when the game has one. `game_key` itself opens the
+    /// package again to read it, and a theme asks for every row it draws, at every scroll step.
+    fn favorite_key(&self, line: usize) -> Option<String> {
+        let &(_, index) = self.list.get(line)?;
+        let game = self.games.get(index)?;
+        match game.clsid {
+            Some(class_id) => Some(format!("{class_id:08x}")),
+            None => zeebx::library::game_key(&game.path),
+        }
+    }
+
+    /// Whether the game at list row `line` is a favorite.
+    pub fn is_favorite(&self, line: usize) -> bool {
+        self.favorite_key(line)
+            .is_some_and(|key| self.settings.favorites.contains(&key))
+    }
+
+    /// Marks or unmarks the game at `line`, saves, and says whether it is a favorite now.
+    pub fn toggle_favorite(&mut self, line: usize) -> Option<bool> {
+        let key = self.favorite_key(line)?;
+        let now = !self.settings.favorites.remove(&key);
+        if now {
+            self.settings.favorites.insert(key);
+        }
+        self.save_settings_file();
+        Some(now)
+    }
+
+    /// The list rows that are favorites, in list order.
+    pub fn favorite_lines(&self) -> Vec<usize> {
+        (0..self.list.len()).filter(|&line| self.is_favorite(line)).collect()
+    }
+
+    /// Updates `settings.roms_dir`, saves `settings.json`, and rescans the library.
+    pub fn set_roms_dir(&mut self, dir: PathBuf) {
+        self.settings.roms_dir = Some(dir);
+        self.save_settings_file();
+        self.search_again();
+    }
+
+    /// Persists `settings.json` to disk, logging on failure.
+    pub fn save_settings_file(&self) {
+        if let Err(error) = self.settings.save() {
+            eprintln!("could not save the settings: {error}");
+        }
+    }
+
+    /// Human-readable label for the first connected controller, or empty if none is connected.
+    pub fn connected_gamepad_label(&mut self) -> String {
+        self.host_input.gamepads.poll();
+        let list = self.host_input.gamepads.names();
+        list.into_iter().next().unwrap_or_default()
     }
 
     /// The controller art for QML: `controle/base`, or `controle/parte/<index>/<rrggbbaa>` — a
@@ -768,14 +942,8 @@ impl Core {
     /// Replaces the session with the one of the game at `path`. On failure, the previous one
     /// carries on, as in egui.
     fn open(&mut self, path: &Path) -> Result<(), String> {
-        if self.gl.is_none() {
-            match qt_context() {
-                Ok((context, gpu)) => {
-                    self.gl = Some(context);
-                    self.gpu = Some(gpu);
-                }
-                Err(error) => eprintln!("{error} — continuing with the software rasterizer"),
-            }
+        if self.gl_context().is_none() {
+            eprintln!("continuing with the software rasterizer");
         }
         self.key_events.clear();
         // The calibration counts belong to the session: the new one starts from zero.

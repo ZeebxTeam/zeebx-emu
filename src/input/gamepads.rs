@@ -76,6 +76,16 @@ pub struct Gamepads {
     /// When the last event from any controller arrived: the controls tab uses it to say that
     /// nothing is arriving.
     last_event: Option<std::time::Instant>,
+    /// The `gilrs` controller that sent the last button press or stick push, and when. See
+    /// [`Gamepads::last_used`].
+    last_input: Option<(gilrs::GamepadId, std::time::Instant)>,
+    /// The Sony pads Windows.Gaming.Input does not list, read over HID. See [`super::sony`].
+    #[cfg(windows)]
+    sony: Option<super::sony::Reader>,
+    /// What [`Self::sony`] had at the last [`Self::poll`]: one snapshot per frame, so every
+    /// question in a frame sees the same pads.
+    #[cfg(windows)]
+    sony_pads: Vec<super::sony::SonyPad>,
     /// When `gilrs` last said that a controller connected.
     last_connection: Option<std::time::Instant>,
     /// What the last check of `/dev/input` saw. See [`Gamepads::check_devices`].
@@ -114,6 +124,11 @@ impl Gamepads {
             gilrs: open_gilrs(),
             seen: std::collections::HashSet::new(),
             last_event: None,
+            last_input: None,
+            #[cfg(windows)]
+            sony: Some(super::sony::Reader::new()),
+            #[cfg(windows)]
+            sony_pads: Vec::new(),
             last_connection: None,
             #[cfg(target_os = "linux")]
             devices: None,
@@ -130,6 +145,14 @@ impl Gamepads {
             }
             for event in events {
                 self.note(&event);
+            }
+        }
+        #[cfg(windows)]
+        if let Some(sony) = &self.sony {
+            self.sony_pads = sony.pads();
+            let newest = self.sony_pads.iter().filter_map(|pad| pad.last_input).max();
+            if newest.is_some() {
+                self.last_event = self.last_event.max(newest);
             }
         }
         // After the events: a controller `gilrs` has just connected is already noted.
@@ -156,6 +179,15 @@ impl Gamepads {
             return;
         };
         let pad = gilrs.gamepad(event.id);
+        match event.event {
+            EventType::ButtonPressed(..) => {
+                self.last_input = Some((event.id, std::time::Instant::now()))
+            }
+            EventType::AxisChanged(_, value, _) if value.abs() >= AXIS_THRESHOLD => {
+                self.last_input = Some((event.id, std::time::Instant::now()))
+            }
+            _ => {}
+        }
         match event.event {
             EventType::Connected => {
                 self.seen.remove(&event.id);
@@ -273,10 +305,29 @@ impl Gamepads {
     /// It is still a name, not an index: the system's index changes when someone disconnects a
     /// controller, and the settings saved yesterday have to hold today.
     pub fn names(&self) -> Vec<String> {
-        let Some(gilrs) = &self.gilrs else {
-            return Vec::new();
+        number_duplicates(self.all().iter().map(Pad::name))
+    }
+
+    /// Every connected controller, in a stable order: the ones `gilrs` reads, then the Sony
+    /// pads read over HID that `gilrs` does not also list.
+    fn all(&self) -> Vec<Pad<'_>> {
+        #[allow(unused_mut)]
+        let mut all: Vec<Pad<'_>> = match &self.gilrs {
+            Some(gilrs) => gilrs.gamepads().map(|(_, pad)| Pad::Gilrs(pad)).collect(),
+            None => Vec::new(),
         };
-        number_duplicates(gilrs.gamepads().map(|(_, pad)| pad.name().to_string()))
+        #[cfg(windows)]
+        for sony in &self.sony_pads {
+            // If Windows ever lists it after all (or a driver exposes it), it is the same pad:
+            // it must not appear twice.
+            let listed = all.iter().any(|pad| {
+                pad.vendor() == Some(super::sony::VENDOR) && pad.product() == Some(sony.product)
+            });
+            if !listed {
+                all.push(Pad::Sony(sony));
+            }
+        }
+        all
     }
 
     /// The controller named `device`; with no name, the one whose turn it is for the port.
@@ -287,16 +338,12 @@ impl Gamepads {
     /// port one, the second for port two. While every port with no selection took the first
     /// controller, enabling port two just to play with two duplicated controller one on both — and
     /// the game that asks "player 2, press a button" never saw a real second player.
-    fn find(&self, device: Option<&str>, port: usize) -> Option<gilrs::Gamepad<'_>> {
-        let gilrs = self.gilrs.as_ref()?;
-        match device {
-            Some(name) => {
-                let which = self.names().iter().position(|n| n == name)?;
-                gilrs.gamepads().nth(which)
-            }
-            None => gilrs.gamepads().nth(port),
-        }
-        .map(|(_, pad)| pad)
+    fn find(&self, device: Option<&str>, port: usize) -> Option<Pad<'_>> {
+        let which = match device {
+            Some(name) => self.names().iter().position(|n| n == name)?,
+            None => port,
+        };
+        self.all().into_iter().nth(which)
     }
 
     /// Who the port's controller is, to find its motion sensor: the name the system gives it,
@@ -307,7 +354,11 @@ impl Gamepads {
     /// the same controller "Nintendo Switch Pro Controller".
     pub fn identity(&self, device: Option<&str>, port: usize) -> Option<(String, u16, u16, usize)> {
         let gilrs = self.gilrs.as_ref()?;
-        let pad = self.find(device, port)?;
+        // A Sony pad read over HID has no motion sensor found by name here.
+        #[allow(irrefutable_let_patterns)]
+        let Pad::Gilrs(pad) = self.find(device, port)? else {
+            return None;
+        };
         let key_id = |p: &gilrs::Gamepad<'_>| (p.os_name().to_string(), p.vendor_id(), p.product_id());
         let (name, vendor, product) = key_id(&pad);
         let order = gilrs
@@ -316,6 +367,53 @@ impl Gamepads {
             .filter(|(_, other)| key_id(other) == (name.clone(), vendor, product))
             .count();
         Some((name, vendor?, product?, order))
+    }
+
+    /// The position in [`Self::all`] of the controller that sent the last button press or stick
+    /// push, whichever reader saw it.
+    fn last_used_index(&self) -> Option<usize> {
+        let mut newest: Option<(usize, std::time::Instant)> = None;
+        for (index, pad) in self.all().iter().enumerate() {
+            let when = match pad {
+                Pad::Gilrs(pad) => self
+                    .last_input
+                    .filter(|(id, _)| *id == pad.id())
+                    .map(|(_, when)| when),
+                #[cfg(windows)]
+                Pad::Sony(pad) => pad.last_input,
+            };
+            if let Some(when) = when
+                && newest.is_none_or(|(_, other)| when > other)
+            {
+                newest = Some((index, when));
+            }
+        }
+        newest.map(|(index, _)| index)
+    }
+
+    /// The controller someone is holding: the one that sent the last button press or stick
+    /// push, or, before anyone touched one, the first connected. `None` with no controller.
+    ///
+    /// It is what the HTPC's button prompts follow: with an Xbox pad and a DualSense both
+    /// connected, the prompts are those of the one in the player's hands.
+    pub fn last_used(&self) -> Option<PadInfo> {
+        let index = self.last_used_index().unwrap_or(0);
+        self.all().get(index).map(Pad::info)
+    }
+
+    /// The connected controllers: each one's name as [`Self::names`] gives it — what a port's
+    /// `device` stores — and what it is.
+    pub fn pads(&self) -> Vec<(String, PadInfo)> {
+        self.names()
+            .into_iter()
+            .zip(self.all().iter().map(Pad::info))
+            .collect()
+    }
+
+    /// The [`Self::names`] name of the controller that sent the last button press or stick push:
+    /// the one to give a port when its player presses "this one is mine".
+    pub fn last_used_name(&self) -> Option<String> {
+        self.names().into_iter().nth(self.last_used_index()?)
     }
 
     /// Whether the source is triggered on the player's controller.
@@ -334,17 +432,18 @@ impl Gamepads {
     /// session, not to a port, and whoever plays on controller two fast-forwards with controller
     /// two's button.
     pub fn any_active(&self, source: &Source) -> bool {
-        let Some(gilrs) = &self.gilrs else {
-            return false;
-        };
-        gilrs.gamepads().any(|(_, pad)| is_triggered(&pad, source))
+        // The guide button never arrives through Windows.Gaming.Input: see `xinput_guide`.
+        #[cfg(windows)]
+        if matches!(source, Source::Button { name } if name == "Mode") && xinput_guide::pressed() {
+            return true;
+        }
+        self.all().iter().any(|pad| is_triggered(pad, source))
     }
 
     /// The first button pressed on any connected controller, to capture a shortcut. Only
     /// buttons: a shortcut on an axis would fire with the stick off center.
     pub fn first_button_from_any(&self) -> Option<Source> {
-        let gilrs = self.gilrs.as_ref()?;
-        gilrs.gamepads().find_map(|(_, pad)| {
+        self.all().iter().find_map(|pad| {
             BUTTONS
                 .iter()
                 .find(|(_, button)| pad.is_pressed(*button))
@@ -381,6 +480,122 @@ impl Gamepads {
         }
         None
     }
+}
+
+/// A connected controller: one `gilrs` reads, or — on Windows — a Sony pad read over HID.
+enum Pad<'a> {
+    Gilrs(gilrs::Gamepad<'a>),
+    #[cfg(windows)]
+    Sony(&'a super::sony::SonyPad),
+}
+
+impl Pad<'_> {
+    fn name(&self) -> String {
+        match self {
+            Pad::Gilrs(pad) => pad.name().to_string(),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.name.to_string(),
+        }
+    }
+
+    fn vendor(&self) -> Option<u16> {
+        match self {
+            Pad::Gilrs(pad) => pad.vendor_id(),
+            #[cfg(windows)]
+            Pad::Sony(_) => Some(super::sony::VENDOR),
+        }
+    }
+
+    fn product(&self) -> Option<u16> {
+        match self {
+            Pad::Gilrs(pad) => pad.product_id(),
+            #[cfg(windows)]
+            Pad::Sony(pad) => Some(pad.product),
+        }
+    }
+
+    fn info(&self) -> PadInfo {
+        PadInfo {
+            name: self.name(),
+            os_name: match self {
+                Pad::Gilrs(pad) => pad.os_name().to_string(),
+                #[cfg(windows)]
+                Pad::Sony(pad) => pad.name.to_string(),
+            },
+            vendor: self.vendor(),
+            product: self.product(),
+            battery: self.battery(),
+        }
+    }
+
+    /// On Windows `gilrs` asks Windows.Gaming.Input for a battery report at each call: callers
+    /// ask about once a second, not per frame.
+    fn battery(&self) -> Battery {
+        match self {
+            Pad::Gilrs(pad) => Battery::from_gilrs(pad.power_info()),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.state.battery,
+        }
+    }
+
+    fn is_pressed(&self, button: Button) -> bool {
+        match self {
+            Pad::Gilrs(pad) => pad.is_pressed(button),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.state.is_pressed(button),
+        }
+    }
+
+    fn value(&self, axis: Axis) -> f32 {
+        match self {
+            Pad::Gilrs(pad) => pad.value(axis),
+            #[cfg(windows)]
+            Pad::Sony(pad) => pad.state.value(axis),
+        }
+    }
+}
+
+/// A controller's battery, when the system or the pad says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Battery {
+    /// Nobody says: a pad that does not report it, or a mode that does not carry it.
+    #[default]
+    Unknown,
+    /// On a cable, with no battery to speak of.
+    Wired,
+    /// Running on the battery, at this percentage.
+    Discharging(u8),
+    /// Charging, at this percentage.
+    Charging(u8),
+    /// Charged.
+    Full,
+}
+
+impl Battery {
+    fn from_gilrs(power: gilrs::PowerInfo) -> Battery {
+        match power {
+            gilrs::PowerInfo::Unknown => Battery::Unknown,
+            gilrs::PowerInfo::Wired => Battery::Wired,
+            gilrs::PowerInfo::Discharging(level) => Battery::Discharging(level.min(100)),
+            gilrs::PowerInfo::Charging(level) => Battery::Charging(level.min(100)),
+            gilrs::PowerInfo::Charged => Battery::Full,
+        }
+    }
+}
+
+/// A connected controller, as the system and `gilrs`'s mapping describe it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PadInfo {
+    /// The mapping's name ("Xbox Controller").
+    pub name: String,
+    /// The system's name for the device.
+    pub os_name: String,
+    /// USB vendor ID, when the backend reports it.
+    pub vendor: Option<u16>,
+    /// USB product ID, when the backend reports it.
+    pub product: Option<u16>,
+    /// Its battery, when it says.
+    pub battery: Battery,
 }
 
 /// Opens `gilrs`, and says in the log what it found — or why it did not open.
@@ -452,7 +667,7 @@ fn openable_nodes(dir: &std::path::Path) -> std::collections::BTreeSet<InputNode
 
 /// Whether the source is triggered on a controller. The keyboard does not belong here: it
 /// answers no.
-fn is_triggered(pad: &gilrs::Gamepad<'_>, source: &Source) -> bool {
+fn is_triggered(pad: &Pad<'_>, source: &Source) -> bool {
     match source {
         Source::Key { .. } => false,
         Source::Button { name } => {
@@ -481,6 +696,112 @@ fn number_duplicates(names: impl Iterator<Item = String>) -> Vec<String> {
             }
         })
         .collect()
+}
+
+/// The guide (Xbox) button on Windows.
+///
+/// **`gilrs` never reports it there.** Its default backend is Windows.Gaming.Input, whose
+/// `Gamepad` has no guide button at all: Windows keeps it for the Game Bar. The documented XInput
+/// has none either. `XInputGetStateEx` — ordinal 100 of `xinput1_4.dll`, undocumented but stable
+/// since Windows 8 and what SDL and Steam read — returns the same state with the guide as bit
+/// `0x0400`. That is the only way to offer the guide as the HTPC's Quick Menu shortcut.
+///
+/// The Game Bar still opens on the same press unless the user turns off "Open Xbox Game Bar using
+/// this button on a controller" in Windows' settings.
+#[cfg(windows)]
+mod xinput_guide {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct State {
+        packet: u32,
+        buttons: u16,
+        left_trigger: u8,
+        right_trigger: u8,
+        thumbs: [i16; 4],
+    }
+
+    type GetStateEx = unsafe extern "system" fn(u32, *mut State) -> u32;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> isize;
+        fn GetProcAddress(module: isize, name: *const u8) -> isize;
+    }
+
+    const GUIDE: u16 = 0x0400;
+    const SUCCESS: u32 = 0;
+    /// How long a slot with nothing on it is left alone. **Asking an empty XInput slot is slow**
+    /// — it is a device query, not a memory read — and this runs every frame.
+    const EMPTY_RETRY_MS: u64 = 2000;
+
+    fn function() -> Option<GetStateEx> {
+        static FUNCTION: OnceLock<Option<GetStateEx>> = OnceLock::new();
+        *FUNCTION.get_or_init(|| {
+            for dll in ["xinput1_4.dll", "xinput1_3.dll"] {
+                let wide: Vec<u16> = dll.encode_utf16().chain([0]).collect();
+                // SAFETY: a NUL-terminated wide string; a failed load returns 0.
+                let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+                if module == 0 {
+                    continue;
+                }
+                // SAFETY: an ordinal is passed as a pointer whose value is the ordinal
+                // (`MAKEINTRESOURCEA`); 0 when the DLL does not export it.
+                let address = unsafe { GetProcAddress(module, 100 as *const u8) };
+                if address != 0 {
+                    // SAFETY: ordinal 100 of these DLLs is `XInputGetStateEx`, with this
+                    // signature, on every Windows that ships them.
+                    return Some(unsafe { std::mem::transmute::<isize, GetStateEx>(address) });
+                }
+            }
+            None
+        })
+    }
+
+    fn now_ms() -> u64 {
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    }
+
+    /// Whether the guide button is down on any XInput controller.
+    pub fn pressed() -> bool {
+        static RETRY_AT: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+        let Some(get_state) = function() else {
+            return false;
+        };
+        let now = now_ms();
+        let mut pressed = false;
+        for (slot, retry_at) in RETRY_AT.iter().enumerate() {
+            if retry_at.load(Ordering::Relaxed) > now {
+                continue;
+            }
+            let mut state = State::default();
+            // SAFETY: `state` is a valid `XINPUT_STATE` for the call to fill.
+            if unsafe { get_state(slot as u32, &mut state) } == SUCCESS {
+                pressed |= state.buttons & GUIDE != 0;
+            } else {
+                retry_at.store(now + EMPTY_RETRY_MS, Ordering::Relaxed);
+            }
+        }
+        pressed
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn the_struct_is_xinput_state() {
+            // `XINPUT_STATE`: a DWORD and the 12-byte `XINPUT_GAMEPAD`.
+            assert_eq!(std::mem::size_of::<super::State>(), 16);
+        }
+
+        #[test]
+        fn asking_never_fails() {
+            // Without a controller (or with one), it answers and does not crash.
+            let _ = super::pressed();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -566,6 +887,11 @@ mod tests {
         // A computer without a controller cannot keep the emulator from opening.
         let pads = Gamepads {
             gilrs: None,
+            last_input: None,
+            #[cfg(windows)]
+            sony: None,
+            #[cfg(windows)]
+            sony_pads: Vec::new(),
             seen: Default::default(),
             last_event: None,
             last_connection: None,
@@ -575,5 +901,8 @@ mod tests {
         assert!(pads.names().is_empty());
         assert!(!pads.is_active(None, 0, &Source::button("South")));
         assert_eq!(pads.first_active(None, 0), None);
+        assert!(pads.last_used().is_none());
+        assert!(pads.pads().is_empty());
+        assert_eq!(pads.last_used_name(), None);
     }
 }
