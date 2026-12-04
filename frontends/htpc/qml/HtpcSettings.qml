@@ -17,6 +17,33 @@ Rectangle {
     property int rowIndex: 0
     property int revision: 0
 
+    // The new-version check and the installation, shared with `zeebx-qt`: the same core answers
+    // both, and each frontend installs from its own manifest (`latest-htpc.json` here).
+    Notices {
+        id: notices
+    }
+
+    // What the Updates tab shows changes on its own — the answer arrives, the download advances —
+    // so it is read again while the tab is open. Only a change rebuilds the rows: rebuilding them
+    // every beat would restart their animations.
+    property string updateSignature: ""
+    Timer {
+        interval: 250
+        repeat: true
+        running: settingsView.visible && settingsView.categoryIndex === settingsView.updatesCategory
+        onTriggered: {
+            const signature = [coreSettings.updateStatus(), notices.updateStep(),
+                               notices.updateText(), Math.round(notices.updateFraction() * 100)].join("|")
+            if (signature === settingsView.updateSignature)
+                return
+            settingsView.updateSignature = signature
+            settingsView.revision += 1
+            const count = settingsView.updateRows().length
+            if (settingsView.rowIndex >= count)
+                settingsView.rowIndex = count - 1
+        }
+    }
+
 
     function dependsOn(versions, value) {
         return value
@@ -39,6 +66,7 @@ Rectangle {
             { id: "video", label: tr("htpc.settings.cat.video") },
             { id: "audio", label: tr("htpc.settings.cat.audio") },
             { id: "controls", label: tr("htpc.settings.cat.controls") },
+            { id: "updates", label: tr("settings.updates") },
             { id: "system", label: tr("htpc.settings.cat.system") },
         ]
     }
@@ -296,6 +324,8 @@ Rectangle {
                 },
             ]
         }
+        if (catIdx === updatesCategory)
+            return updateRows()
         // System
         const langOpts = coreSettings.options("language")
         return [
@@ -316,6 +346,70 @@ Rectangle {
         ]
     }
 
+    readonly property int updatesCategory: 5
+
+    // The Updates tab: the version installed, the channel, the check, and — when there is a new
+    // version — the way to it. Where this copy can replace itself (the AppImage, the Windows
+    // installer, the macOS `.app`) that is "Update now", its progress, and "Restart now"; anywhere
+    // else, or when it failed, the release page.
+    function updateRows() {
+        const channels = coreSettings.options("atualizacoes.canal")
+        const channel = coreSettings.value("atualizacoes.canal")
+        const rows = [
+            {
+                id: "update.version",
+                label: tr("settings.updates.version").replace("{version}", coreSettings.emulatorVersion()),
+                value: "",
+                kind: "info",
+            },
+            {
+                id: "atualizacoes.canal",
+                label: tr("settings.updates.channel"),
+                value: safeLabel(channels, channel),
+                kind: "core_cycle",
+                count: channels.length,
+                index: channel,
+            },
+            {
+                id: "atualizacoes.ao_abrir",
+                label: tr("settings.updates.on_start"),
+                value: coreSettings.value("atualizacoes.ao_abrir") ? tr("controls.port.on") : tr("common.off"),
+                kind: "core_bool",
+            },
+            {
+                id: "update.check",
+                label: tr("settings.updates.check"),
+                value: coreSettings.updateStatus(),
+                kind: "action",
+            },
+        ]
+        if (coreSettings.updatePage() === "")
+            return rows
+        // 0 none, 1 downloading, 2 installing, 3 ready, 4 failed. See `updateStep`.
+        const step = notices.updateStep()
+        if (step === 1 || step === 2) {
+            const fraction = notices.updateFraction()
+            rows.push({
+                id: "update.progress",
+                label: notices.updateText(),
+                value: fraction >= 0 ? Math.round(fraction * 100) + "%" : "",
+                kind: "info",
+            })
+        } else if (step === 3) {
+            rows.push({ id: "update.restart", label: tr("update.restart"), value: "", kind: "action" })
+        } else if (step === 0 && notices.selfUpdates()) {
+            rows.push({ id: "update.install", label: tr("update.install"), value: "", kind: "action" })
+        } else {
+            rows.push({
+                id: "update.download",
+                label: tr("update.download"),
+                value: step === 4 ? notices.updateText() : "",
+                kind: "action",
+            })
+        }
+        return rows
+    }
+
     function applyRow(idx, dir) {
         const rows = rowsForCategory(categoryIndex)
         if (idx < 0 || idx >= rows.length)
@@ -323,6 +417,9 @@ Rectangle {
         rowIndex = idx
         const row = rows[idx]
         const step = dir < 0 ? -1 : 1
+        // A line that only says something: the installed version, the download's progress.
+        if (row.kind === "info")
+            return
         // The rows that open something make their own sound.
         if (row.id !== "library.roms_dir" && row.id !== "htpc.quit")
             HtpcController.playSound("toggle")
@@ -368,6 +465,15 @@ Rectangle {
             host.showToast(library.count, false)
         } else if (row.id === "htpc.quit") {
             Qt.quit()
+        } else if (row.id === "update.check") {
+            coreSettings.checkForUpdates()
+        } else if (row.id === "update.install") {
+            notices.installUpdate()
+        } else if (row.id === "update.restart") {
+            // Saves the settings first; there is no coming back from here.
+            notices.restartIntoNewVersion()
+        } else if (row.id === "update.download") {
+            Qt.openUrlExternally(coreSettings.updatePage())
         } else if (row.kind === "core_bool") {
             const cur = !!coreSettings.value(row.id)
             coreSettings.define(row.id, !cur)
@@ -438,7 +544,7 @@ Rectangle {
     }
 
     // The Lucide glyphs of the categories (the font `zeebx-qt` embeds, see `tools/icons.py`).
-    readonly property var icons: [0xe0ff, 0xe247, 0xe11d, 0xe1ab, 0xe0df, 0xe154]
+    readonly property var icons: [0xe0ff, 0xe247, 0xe11d, 0xe1ab, 0xe0df, 0xe0b2, 0xe154]
 
     FontLoader {
         id: iconFont

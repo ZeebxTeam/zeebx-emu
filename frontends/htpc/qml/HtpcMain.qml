@@ -337,6 +337,25 @@ ApplicationWindow {
         id: coreSettings
     }
 
+    // The check made on opening (`atualizacoes.ao_abrir`) answers on its own time. A new version
+    // is said once, as a toast, and never over a game; installing it is in Settings, Updates.
+    Notices {
+        id: updateNotices
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: root.visible && !root.playing
+        onTriggered: {
+            const text = updateNotices.updateNoticeText()
+            if (text === "")
+                return
+            updateNotices.dismissUpdate()
+            root.showToast(text, false)
+        }
+    }
+
     FolderBrowser {
         id: folderBrowser
     }

@@ -31,6 +31,8 @@ pub fn launch(
     apply_palette: bool,
     fonts: &[&str],
 ) -> ExitCode {
+    // Before anything can ask for an update: it decides which of the release's manifests is ours.
+    emu_core::set_frontend(app_id);
     // Before the `QGuiApplication`: after it, the graphics API and the format are already chosen.
     bridge::qobject::prepare_gl();
     let mut owned_app = QGuiApplication::new();

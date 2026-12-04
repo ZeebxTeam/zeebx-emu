@@ -49,6 +49,23 @@ thread_local! {
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
 }
 
+/// The release file that describes **this** frontend's packages, set once by `launch`.
+///
+/// `zeebx-qt` and `zeebx-htpc` are separate installers, each with its own manifest in the same
+/// release (`tools/update_manifest.py`). Installing the other one's would put the desktop
+/// interface in place of the TV one, or the other way round.
+static UPDATE_MANIFEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records which frontend this is: `zeebx-qt` reads `latest-qt.json`, `zeebx-htpc` reads
+/// `latest-htpc.json`.
+pub fn set_frontend(app_id: &str) {
+    let _ = UPDATE_MANIFEST.set(update_manifest(app_id));
+}
+
+fn update_manifest(app_id: &str) -> String {
+    format!("latest-{}.json", app_id.strip_prefix("zeebx-").unwrap_or(app_id))
+}
+
 /// Runs `f` with the interface state, creating it the first time.
 pub fn with<T>(f: impl FnOnce(&mut Core) -> T) -> T {
     CORE.with(|emu_core| {
@@ -409,7 +426,8 @@ impl Core {
     pub fn install_update(&mut self) {
         let in_progress = self.update_installation.as_ref().is_some_and(|a| !a.finished());
         if let (Some(updater::Response::NewVersion(release)), false) = (&self.updater, in_progress) {
-            self.update_installation = Some(updater::install(release, "latest-qt.json"));
+            let manifest = UPDATE_MANIFEST.get().map_or("latest-qt.json", String::as_str);
+            self.update_installation = Some(updater::install(release, manifest));
         }
     }
 
@@ -1535,4 +1553,16 @@ fn qt_context() -> Result<(Arc<glow::Context>, String), String> {
     };
     gl::gl_done_current();
     Ok((Arc::new(context), gpu))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_manifest;
+
+    /// Each installer reads its own manifest: the desktop interface must never install the TV one.
+    #[test]
+    fn each_frontend_reads_its_own_manifest() {
+        assert_eq!(update_manifest("zeebx-qt"), "latest-qt.json");
+        assert_eq!(update_manifest("zeebx-htpc"), "latest-htpc.json");
+    }
 }
