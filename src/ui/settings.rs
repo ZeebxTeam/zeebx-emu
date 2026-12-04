@@ -402,6 +402,9 @@ pub struct HtpcSettings {
     /// Show the controllers' battery as a percentage next to its icon. Off: the icon and its
     /// color say enough from the couch.
     pub battery_percent: bool,
+    /// Paint the light bar of DualSense and DUALSHOCK 4 pads with the theme's accent color.
+    /// Off: the pads go back to their own blue, and the emulator leaves them alone.
+    pub controller_light: bool,
 }
 
 impl Default for HtpcSettings {
@@ -417,6 +420,7 @@ impl Default for HtpcSettings {
             music: true,
             music_volume: 35,
             battery_percent: false,
+            controller_light: true,
         }
     }
 }

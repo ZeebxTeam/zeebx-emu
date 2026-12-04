@@ -295,6 +295,12 @@ Rectangle {
                     kind: "action",
                 },
                 {
+                    id: "htpc.controller_light",
+                    label: tr("htpc.settings.controller_light"),
+                    value: HtpcController.controllerLight() ? tr("controls.port.on") : tr("common.off"),
+                    kind: "action",
+                },
+                {
                     id: "htpc.prompts",
                     label: tr("htpc.settings.prompts"),
                     value: safeLabel(prLabels, HtpcController.currentPromptIndex()),
@@ -426,6 +432,8 @@ Rectangle {
 
         if (row.id === "htpc.battery_percent") {
             HtpcController.toggleBatteryPercent()
+        } else if (row.id === "htpc.controller_light") {
+            HtpcController.toggleControllerLight()
         } else if (row.id === "htpc.pad") {
             const next = (row.index + step + row.count) % row.count
             HtpcController.setPlayerPad(row.port, next - 1)

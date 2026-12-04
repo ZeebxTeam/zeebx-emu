@@ -165,6 +165,21 @@ impl Gamepads {
         self.last_event
     }
 
+    /// Paints the light bar of the DualSense and DUALSHOCK 4 pads with `color`, including those
+    /// that connect later; `None` gives the bar back (see `sony::Reader::set_light`).
+    ///
+    /// Only on Windows, where the emulator reads those pads over HID itself. On Linux the
+    /// kernel's `hid-playstation` owns the bar, behind `/sys/class/leds`, which a user usually
+    /// cannot write to.
+    pub fn set_light(&self, color: Option<[u8; 3]>) {
+        #[cfg(windows)]
+        if let Some(sony) = &self.sony {
+            sony.set_light(color);
+        }
+        #[cfg(not(windows))]
+        let _ = color;
+    }
+
     /// Writes to the log what is needed to understand a controller that does not respond.
     ///
     /// **It is the diagnostic for the PS4 controller on the Mac (issue #59)**: the capture waited

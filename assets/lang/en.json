@@ -515,6 +515,7 @@
   "htpc.settings.pad_auto": "Automatic (first connected)",
   "htpc.settings.pad_auto_second": "Automatic (second connected)",
   "htpc.settings.battery_percent": "Show the controllers' battery percentage",
+  "htpc.settings.controller_light": "DualSense and DS4 light in the theme's color",
   "htpc.settings.pad_none": "None",
   "htpc.prompt.controller": "Controller",
   "htpc.settings.ui_sounds": "Interface sounds",

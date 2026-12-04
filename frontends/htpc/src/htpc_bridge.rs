@@ -305,6 +305,15 @@ pub mod qobject {
         #[cxx_name = "toggleBatteryPercent"]
         fn toggle_battery_percent(self: Pin<&mut HtpcController>);
 
+        /// Whether the DualSense / DUALSHOCK 4 light bar follows the theme's accent color.
+        #[qinvokable]
+        #[cxx_name = "controllerLight"]
+        fn controller_light(self: &HtpcController) -> bool;
+
+        #[qinvokable]
+        #[cxx_name = "toggleControllerLight"]
+        fn toggle_controller_light(self: Pin<&mut HtpcController>);
+
         /// Player 1's controller, in a line: "Xbox 360 · 2dc8:310b".
         #[qinvokable]
         #[cxx_name = "primaryPadInfo"]
@@ -827,6 +836,7 @@ impl qobject::HtpcController {
         let shown = emu_core::with(|core| core.settings.htpc.battery_percent);
         self.as_mut().set_battery_percent_shown(shown);
         self.as_mut().apply_pad(&snap.pad);
+        apply_light(&snap.colors.accent);
         let next = self.theme_version().wrapping_add(1);
         self.as_mut().set_theme_version(next);
     }
@@ -1390,6 +1400,19 @@ impl qobject::HtpcController {
         list
     }
 
+    pub fn controller_light(&self) -> bool {
+        emu_core::with(|core| core.settings.htpc.controller_light)
+    }
+
+    pub fn toggle_controller_light(self: Pin<&mut Self>) {
+        emu_core::with(|core| {
+            core.settings.htpc.controller_light = !core.settings.htpc.controller_light;
+            core.save_settings_file();
+        });
+        let accent = self.accent_color().to_string();
+        apply_light(&accent);
+    }
+
     pub fn toggle_battery_percent(mut self: Pin<&mut Self>) {
         let shown = emu_core::with(|core| {
             core.settings.htpc.battery_percent = !core.settings.htpc.battery_percent;
@@ -1635,4 +1658,22 @@ fn game_asset_url(line: i32, name: &QString, scene: bool) -> QString {
     };
     let name = String::from(name);
     asset_url(emu_core::with(|core| core.zwheel_game_asset(line, scene, &name)))
+}
+
+/// Paints the Sony pads' light bar with the theme's accent (`#rrggbb`), or hands it back when the
+/// player turned that off. Called with every theme snapshot: a new theme, palette or accent
+/// reaches the pad in the same beat it reaches the screen. The reader skips a color it already
+/// sent.
+fn apply_light(accent: &str) {
+    emu_core::with(|core| {
+        let color = core.settings.htpc.controller_light.then(|| rgb(accent)).flatten();
+        core.host_input.gamepads.set_light(color);
+    });
+}
+
+/// `#rrggbb` as three bytes.
+fn rgb(hex: &str) -> Option<[u8; 3]> {
+    let digits = hex.strip_prefix('#')?;
+    let value = u32::from_str_radix(digits.get(..6)?, 16).ok()?;
+    Some([(value >> 16) as u8, (value >> 8) as u8, value as u8])
 }

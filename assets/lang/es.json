@@ -515,6 +515,7 @@
   "htpc.settings.pad_auto": "Automático (el primero conectado)",
   "htpc.settings.pad_auto_second": "Automático (el segundo conectado)",
   "htpc.settings.battery_percent": "Mostrar el porcentaje de batería de los mandos",
+  "htpc.settings.controller_light": "Luz del DualSense y DS4 con el color del tema",
   "htpc.settings.pad_none": "Ninguno",
   "htpc.prompt.controller": "Mando",
   "htpc.settings.ui_sounds": "Sonidos de la interfaz",

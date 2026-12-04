@@ -180,12 +180,101 @@ fn dualshock4_battery(status: u8) -> Battery {
     }
 }
 
+/// The light bar's color when the emulator stops choosing it: the blue the pads show as player 1
+/// (`hid-playstation`'s first player color), so turning the option off leaves the pad looking
+/// as it does anywhere else, not frozen on the last theme.
+pub const DEFAULT_LIGHT: [u8; 3] = [0x00, 0x00, 0x40];
+
+/// An output report that sets the light bar, in the shape the pad and the link ask for — the
+/// layouts of Linux's `hid-playstation` and SDL's HIDAPI drivers.
+///
+/// `color` `None` is the DualSense's light-bar setup: the "fade out" that releases the bar from
+/// the firmware's own startup animation. Both drivers send it once, on its own, before the first
+/// color; the DUALSHOCK 4 has nothing of the kind, and gets no report for it.
+///
+/// `sequence` is the Bluetooth DualSense's 4-bit counter. Over Bluetooth every report ends in a
+/// CRC-32 of the HID header byte (`0xa2`) and the report itself: one that does not match is
+/// dropped by the pad without a word.
+pub fn light_report(color: Option<[u8; 3]>, bluetooth: bool, dualsense: bool, sequence: u8) -> Option<Vec<u8>> {
+    if dualsense {
+        // `dualsense_output_report_common`: 47 bytes.
+        let mut common = [0u8; 47];
+        match color {
+            Some([r, g, b]) => {
+                common[1] = 0x04; // valid_flag1: LIGHTBAR_CONTROL_ENABLE
+                common[44..47].copy_from_slice(&[r, g, b]);
+            }
+            None => {
+                common[38] = 0x02; // valid_flag2: LIGHTBAR_SETUP_CONTROL_ENABLE
+                common[41] = 0x02; // lightbar_setup: LIGHT_OUT
+            }
+        }
+        let report = if bluetooth {
+            let mut report = vec![0u8; 78];
+            report[0] = 0x31;
+            report[1] = (sequence & 0x0f) << 4;
+            report[2] = 0x10; // DS_OUTPUT_TAG
+            report[3..50].copy_from_slice(&common);
+            sign(&mut report);
+            report
+        } else {
+            let mut report = vec![0x02];
+            report.extend_from_slice(&common);
+            report
+        };
+        return Some(report);
+    }
+    let [r, g, b] = color?;
+    // `dualshock4_output_report_common`: valid_flag0, valid_flag1, reserved, the two motors, the
+    // color, the flash times. Only the light bar is marked valid: a rumble left at zero here would
+    // otherwise stop one a game asked for.
+    let common = [0x02, 0x00, 0x00, 0x00, 0x00, r, g, b, 0x00, 0x00];
+    Some(if bluetooth {
+        let mut report = vec![0u8; 78];
+        report[0] = 0x11;
+        // HID + CRC32, and the 4 ms report interval the pad uses by default.
+        report[1] = 0xc0 | 0x04;
+        report[3..13].copy_from_slice(&common);
+        sign(&mut report);
+        report
+    } else {
+        let mut report = vec![0u8; 32];
+        report[0] = 0x05;
+        report[1..11].copy_from_slice(&common);
+        report
+    })
+}
+
+/// Writes the Bluetooth CRC-32 into the report's last four bytes, little-endian.
+fn sign(report: &mut [u8]) {
+    let end = report.len() - 4;
+    let crc = crc32(std::iter::once(0xa2).chain(report[..end].iter().copied()));
+    report[end..].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// The CRC-32 of zlib and Ethernet (reflected `0xedb88320`). Four bytes a report, a few reports a
+/// minute: a table would be bigger than the work it saves.
+fn crc32(bytes: impl IntoIterator<Item = u8>) -> u32 {
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xedb8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
 /// A Sony pad found over HID, as the last report left it.
 #[derive(Debug, Clone)]
 pub struct SonyPad {
     pub path: String,
     pub name: &'static str,
     pub product: u16,
+    /// Connected over Bluetooth rather than the cable: the reports change shape.
+    pub bluetooth: bool,
+    /// Speaks the DualSense's layout (DualSense, DualSense Edge) rather than the DUALSHOCK 4's.
+    pub dualsense: bool,
     pub state: State,
     /// When someone last pressed or pushed something on it.
     pub last_input: Option<std::time::Instant>,
@@ -196,6 +285,7 @@ pub use reader::Reader;
 
 #[cfg(windows)]
 mod reader {
+    use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -205,14 +295,15 @@ mod reader {
         SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
     };
     use windows_sys::Win32::Devices::HumanInterfaceDevice::{
-        HIDD_ATTRIBUTES, HidD_GetAttributes, HidD_GetFeature, HidD_GetHidGuid,
+        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetFeature,
+        HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps,
     };
     use windows_sys::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile, WriteFile,
     };
 
-    use super::{PRODUCTS, SonyPad, VENDOR, parse};
+    use super::{DEFAULT_LIGHT, PRODUCTS, SonyPad, VENDOR, light_report, parse};
 
     /// How often the HID devices are listed again, to find a pad connected later.
     const SCAN_EVERY: Duration = Duration::from_secs(2);
@@ -221,19 +312,34 @@ mod reader {
     /// devices every two seconds, and one per pad blocked on its reports.
     pub struct Reader {
         pads: Arc<Mutex<Vec<SonyPad>>>,
+        light: Arc<Mutex<Light>>,
+    }
+
+    /// The light bar the frontend asked for, and what it takes to get it there.
+    #[derive(Default)]
+    struct Light {
+        /// `None`: the emulator does not choose the color, and leaves the pads alone.
+        color: Option<[u8; 3]>,
+        /// The Bluetooth DualSense's output counter, shared by every pad: it only has to change
+        /// from one report to the next.
+        sequence: u8,
+        /// The DualSenses that already got the light-bar setup since they connected.
+        set_up: HashSet<String>,
     }
 
     impl Reader {
         pub fn new() -> Reader {
             let pads: Arc<Mutex<Vec<SonyPad>>> = Arc::new(Mutex::new(Vec::new()));
+            let light: Arc<Mutex<Light>> = Arc::default();
             let shared = pads.clone();
+            let shared_light = light.clone();
             let spawned = std::thread::Builder::new()
                 .name("sony-hid-scan".into())
                 .spawn(move || loop {
                     for (path, product, name, dualsense) in list() {
                         let known = shared.lock().is_ok_and(|p| p.iter().any(|pad| pad.path == path));
                         if !known {
-                            open(&shared, path, product, name, dualsense);
+                            open(&shared, &shared_light, path, product, name, dualsense);
                         }
                     }
                     std::thread::sleep(SCAN_EVERY);
@@ -241,13 +347,88 @@ mod reader {
             if let Err(error) = spawned {
                 crate::logging!(crate::logging::Level::Warning, "controles", "Sony HID scan: {error}");
             }
-            Reader { pads }
+            Reader { pads, light }
         }
 
         /// The pads as their last reports left them.
         pub fn pads(&self) -> Vec<SonyPad> {
             self.pads.lock().map(|p| p.clone()).unwrap_or_default()
         }
+
+        /// Paints every connected pad's light bar, and every pad that connects later. `None`
+        /// hands the bar back: the pads go to [`DEFAULT_LIGHT`] once, and are left alone after.
+        ///
+        /// The writes go on a thread of their own: a Bluetooth pad can take its time to accept a
+        /// report, and this is called from the interface's thread.
+        pub fn set_light(&self, color: Option<[u8; 3]>) {
+            let previous = match self.light.lock() {
+                Ok(mut light) if light.color != color => std::mem::replace(&mut light.color, color),
+                _ => return,
+            };
+            let Some(paint) = color.or(previous.map(|_| DEFAULT_LIGHT)) else {
+                return;
+            };
+            let pads = self.pads();
+            let light = self.light.clone();
+            let _ = std::thread::Builder::new().name("sony-hid-light".into()).spawn(move || {
+                for pad in pads {
+                    paint_light(&light, &pad.path, pad.bluetooth, pad.dualsense, paint);
+                }
+            });
+        }
+    }
+
+    /// Sends `color` to one pad: the DualSense's setup first, the first time since it connected.
+    fn paint_light(light: &Mutex<Light>, path: &str, bluetooth: bool, dualsense: bool, color: [u8; 3]) {
+        let Some(handle) = open_handle(path) else {
+            return;
+        };
+        let length = output_length(handle);
+        let set_up = dualsense && light.lock().is_ok_and(|mut l| l.set_up.insert(path.to_string()));
+        let sequence = || {
+            light.lock().map_or(0, |mut l| {
+                let current = l.sequence;
+                l.sequence = (current + 1) & 0x0f;
+                current
+            })
+        };
+        let mut reports = Vec::new();
+        if set_up {
+            reports.extend(light_report(None, bluetooth, dualsense, sequence()));
+        }
+        reports.extend(light_report(Some(color), bluetooth, dualsense, sequence()));
+        let sent = reports.iter().all(|report| write(handle, report, length));
+        if !sent {
+            crate::logging!(crate::logging::Level::Warning, "controles", "could not set the light bar of {path}");
+        }
+        // SAFETY: the handle opened above, used only here.
+        unsafe { CloseHandle(handle) };
+    }
+
+    /// The longest output report the pad declares. Windows takes a write only at that length, so
+    /// a shorter report goes padded with zeros — after its CRC, which covers only its own bytes.
+    fn output_length(handle: HANDLE) -> usize {
+        // SAFETY: an open HID handle; the preparsed data is freed right after reading the caps.
+        unsafe {
+            let mut data = 0;
+            if HidD_GetPreparsedData(handle, &mut data) == 0 {
+                return 0;
+            }
+            let mut caps: HIDP_CAPS = std::mem::zeroed();
+            HidP_GetCaps(data, &mut caps);
+            HidD_FreePreparsedData(data);
+            usize::from(caps.OutputReportByteLength)
+        }
+    }
+
+    fn write(handle: HANDLE, report: &[u8], length: usize) -> bool {
+        let mut buffer = report.to_vec();
+        if buffer.len() < length {
+            buffer.resize(length, 0);
+        }
+        let mut written = 0u32;
+        // SAFETY: an open HID handle and a buffer of the length passed.
+        unsafe { WriteFile(handle, buffer.as_ptr(), buffer.len() as u32, &mut written, std::ptr::null_mut()) != 0 }
     }
 
     /// The Sony pads among the HID devices: path, product, name, DualSense layout.
@@ -320,7 +501,14 @@ mod reader {
 
     /// Opens the pad, adds it to the list and starts its reading thread. A pad that does not
     /// open is left for the next scan.
-    fn open(pads: &Arc<Mutex<Vec<SonyPad>>>, path: String, product: u16, name: &'static str, dualsense: bool) {
+    fn open(
+        pads: &Arc<Mutex<Vec<SonyPad>>>,
+        light: &Arc<Mutex<Light>>,
+        path: String,
+        product: u16,
+        name: &'static str,
+        dualsense: bool,
+    ) {
         let Some(handle) = open_handle(&path) else {
             return;
         };
@@ -355,8 +543,21 @@ mod reader {
             if bluetooth { " via Bluetooth" } else { "" }
         );
         if let Ok(mut list) = pads.lock() {
-            list.push(SonyPad { path: path.clone(), name, product, state: Default::default(), last_input: None });
+            list.push(SonyPad {
+                path: path.clone(),
+                name,
+                product,
+                bluetooth,
+                dualsense,
+                state: Default::default(),
+                last_input: None,
+            });
         }
+        // A pad that connects after the color was chosen gets it too.
+        if let Some(color) = light.lock().ok().and_then(|l| l.color) {
+            paint_light(light, &path, bluetooth, dualsense, color);
+        }
+        let light = light.clone();
         let pads = pads.clone();
         // The handle crosses into the thread as a number: it is the thread's alone from here.
         let raw = handle as usize;
@@ -388,6 +589,10 @@ mod reader {
             crate::logging!(crate::logging::Level::Info, "controles", "disconnected over HID: {name}");
             if let Ok(mut list) = pads.lock() {
                 list.retain(|pad| pad.path != path);
+            }
+            // Reconnected, it starts from the firmware's animation again and needs the setup.
+            if let Ok(mut light) = light.lock() {
+                light.set_up.remove(&path);
             }
             // SAFETY: the handle this thread owns.
             unsafe { CloseHandle(handle) };
@@ -481,6 +686,42 @@ mod tests {
         assert_eq!(parse(&ds4, false, false).unwrap().battery, Battery::Discharging(65));
         ds4[30] = 0x1a;
         assert_eq!(parse(&ds4, false, false).unwrap().battery, Battery::Full);
+    }
+
+    #[test]
+    fn the_crc_is_zlibs() {
+        assert_eq!(crc32(*b"123456789"), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn the_light_bar_reports_have_each_link_and_pads_shape() {
+        let orange = [0xff, 0x6a, 0x2b];
+        // DualSense over USB: 0x02, then the common block, the color at its end.
+        let usb = light_report(Some(orange), false, true, 0).unwrap();
+        assert_eq!(usb.len(), 48);
+        assert_eq!((usb[0], usb[2]), (0x02, 0x04));
+        assert_eq!(&usb[45..48], &orange);
+        // Over Bluetooth: 0x31, the counter in the high nibble, the tag, the same block three
+        // bytes in, and a CRC that covers the 0xa2 header byte.
+        let bt = light_report(Some(orange), true, true, 3).unwrap();
+        assert_eq!(bt.len(), 78);
+        assert_eq!(&bt[..3], &[0x31, 0x30, 0x10]);
+        assert_eq!(&bt[47..50], &orange);
+        let crc = crc32(std::iter::once(0xa2).chain(bt[..74].iter().copied()));
+        assert_eq!(&bt[74..], &crc.to_le_bytes());
+        // The setup touches no color.
+        let setup = light_report(None, false, true, 0).unwrap();
+        assert_eq!((setup[39], setup[42]), (0x02, 0x02));
+        assert_eq!(&setup[45..48], &[0, 0, 0]);
+        // DUALSHOCK 4: 0x05 over USB, 0x11 with HID + CRC over Bluetooth; no setup.
+        let ds4 = light_report(Some(orange), false, false, 0).unwrap();
+        assert_eq!(ds4.len(), 32);
+        assert_eq!((ds4[0], ds4[1]), (0x05, 0x02));
+        assert_eq!(&ds4[6..9], &orange);
+        let ds4_bt = light_report(Some(orange), true, false, 0).unwrap();
+        assert_eq!((ds4_bt[0], ds4_bt[1], ds4_bt[3]), (0x11, 0xc4, 0x02));
+        assert_eq!(&ds4_bt[8..11], &orange);
+        assert_eq!(light_report(None, true, false, 0), None);
     }
 
     #[test]
