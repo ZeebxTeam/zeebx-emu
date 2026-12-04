@@ -1,6 +1,6 @@
 [package]
 name = "zeebx-htpc"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
 description = "Zeebx HTPC — 10-foot gamepad-driven frontend for living room TVs and Steam Big Picture"
