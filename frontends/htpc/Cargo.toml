@@ -36,7 +36,7 @@ out-dir = "../../target/pacotes"
 before-packaging-command = "cargo build --release --locked -p zeebx-htpc"
 icons = ["../../assets/icons/zeebx-512.png", "../../assets/icons/zeebx.ico", "../../assets/icons/zeebx.icns"]
 resources = [
-    { src = "../../target/qt-implantado", target = "." },
+    { src = "../../target/qt-implantado-htpc", target = "." },
     { src = "../../LICENSE", target = "licenses/LICENSE" },
     { src = "../../LICENSE-GPL3", target = "licenses/LICENSE-GPL3" },
     { src = "../../THIRD-PARTY-NOTICES.txt", target = "licenses/THIRD-PARTY-NOTICES.txt" },
