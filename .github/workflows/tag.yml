@@ -73,3 +73,7 @@ jobs:
       versao: ${{ needs.versao.outputs.tag }}
     permissions:
       contents: write
+    # For `ZEEBX_ATUALIZADOR_CHAVE`: without `secrets: inherit`, `release.yml` receives no secrets
+    # when called from `tag.yml` and `qt.yml` leaves every release package unsigned, producing no
+    # `latest-qt.json` or `latest-htpc.json` for the updater.
+    secrets: inherit
