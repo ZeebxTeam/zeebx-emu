@@ -13,6 +13,10 @@ links = "zeebx-qt-core"
 name = "zeebx_qt_core"
 path = "src/lib.rs"
 
+[features]
+# RetroAchievements: see the feature of the same name at the root.
+achievements = ["zeebx/achievements"]
+
 [dependencies]
 # The core with the `desktop` and `atualizador` features: audio, input, game session and updater.
 zeebx = { path = "../..", features = ["atualizador"] }
