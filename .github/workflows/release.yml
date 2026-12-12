@@ -30,6 +30,12 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+*"
       - "[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
+    inputs:
+      versao:
+        description: "Release tag to assemble a draft for (e.g. v0.8.0); leave empty to build artifacts only"
+        required: false
+        type: string
+        default: ""
   # Called by `tag.yml` when `master` receives a new version.
   #
   # **Why a call and not a pushed tag:** a tag created with `GITHUB_TOKEN` triggers no workflow at
@@ -582,9 +588,10 @@ jobs:
     needs: [standalone-qt, headless, android, ios, core, wasm, switch, vita, vita-app, licencas]
     # Goes out with what worked: a system that failed doesn't hold back the others.
     #
-    # The tag comes from two places: from the `push` of a tag, and then it is `github.ref_name`;
-    # or from `tag.yml`, and then it is `inputs.versao` -- there the `ref` is `master`, and not
-    # the tag.
+    # The tag comes from three places: from the `push` of a tag (`github.ref_name`), from
+    # `tag.yml` (`workflow_call`'s `inputs.versao`), or from a manual `workflow_dispatch` when
+    # `inputs.versao` is filled in — leaving it empty builds the artifacts without touching any
+    # release.
     if: ${{ !cancelled() && (inputs.versao != '' || startsWith(github.ref, 'refs/tags/')) }}
     runs-on: ubuntu-latest
     steps:

@@ -209,6 +209,22 @@ jobs:
       # HTPC is touched: a release goes out with what worked, and a broken HTPC must not take the
       # main interface's installers down with it.
 
+      # `cargo-packager` 0.11.8 downloads `AppRun-<arch>` with mode `0764` (`rwxrw-r--`), and `cp`
+      # under umask `0022` turns it into `0744` (`rwxr--r--`). `appimagetool` (continuous build
+      # 370, 2026-11-06) rejects an `AppRun` without execute permission for group and others
+      # (`< 0755`). `cargo-packager` skips downloading when the cached file already exists, so
+      # seeding it here with `0755` fixes both `zeebx-qt` and `zeebx-htpc`.
+      - name: Seed AppRun with 0755
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          arch=$(uname -m)
+          apprun="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage/AppRun-${arch}"
+          mkdir -p "$(dirname "$apprun")"
+          curl -fsSL "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-${arch}" -o "$apprun"
+          chmod 0755 "$apprun"
+
       # `linuxdeploy-plugin-qt` carries the Qt that `QMAKE` names, with the QML modules that
       # `QML_SOURCES_PATHS` imports. Wayland goes separately: the platform plugin
       # (`libqwayland.so`, a single one from Qt 6.10 on) and the `waylandcompositor` module,
