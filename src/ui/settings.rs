@@ -1353,6 +1353,7 @@ mod tests {
                 music: false,
                 music_volume: 80,
                 battery_percent: true,
+                controller_light: true,
             },
             favorites: ["01081970".to_string(), "zeebx_golf".to_string()].into(),
         };
