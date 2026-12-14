@@ -3491,6 +3491,12 @@ impl<C: CpuBackend> Machine<C> {
         }
     }
 
+    /// The top of the stack host-initiated guest calls use: the applet's own, the same one
+    /// `run_module`, `create_applet` and `start_applet` start from. See [`Self::call_guest`].
+    fn applet_stack_top() -> u32 {
+        loader::STACK_BASE + loader::STACK_SIZE as u32 - 16
+    }
+
     /// Calls a guest function and waits for it to return.
     ///
     /// It is the reverse path of API dispatch: here we are the ones calling the module. We set up
@@ -3505,12 +3511,36 @@ impl<C: CpuBackend> Machine<C> {
         args: [u32; 4],
         budget: u64,
     ) -> Result<Outcome, CpuError> {
+        // **A game that runs its loop in an `IThread` leaves `sp` inside that thread's stack.**
+        // A handler we deliver on top of it — an applet event, a timer, a callback, a widget's
+        // key — would then push its frame over the frames the thread suspended with, and the
+        // thread comes back to a zeroed frame and returns to address zero. That is Cave Story's
+        // invalid access at `pc 0`, right after the HOME key: the applet's `HandleEvent` ran at
+        // `sp` inside the game's thread stack, wiped the frame the function waiting to be resumed
+        // had pushed, and the resume popped a `pc` of zero from it.
+        //
+        // The console does not do this: the shell dispatches on its own stack, and the thread's
+        // frames stay where they are. The applet's stack is the main one, the same `run_module`,
+        // `create_applet` and `start_applet` already use.
+        //
+        // **Only when `sp` is in the internal region**, which is where `IThread::Start` allocates
+        // the stacks: every other game keeps the path it had. A stack of our own for these calls
+        // was the alternative; the main one is already the applet's, and giving the shell a second
+        // one would change every game to fix the ones that run in a thread.
+        let sp = self.cpu.read_reg(Reg::Sp);
+        let relocated = loader::is_internal(sp);
+        if relocated {
+            self.cpu.write_reg(Reg::Sp, Self::applet_stack_top());
+        }
         self.cpu.write_reg(Reg::R0, args[0]);
         self.cpu.write_reg(Reg::R1, args[1]);
         self.cpu.write_reg(Reg::R2, args[2]);
         self.cpu.write_reg(Reg::R3, args[3]);
         self.cpu.write_reg(Reg::Lr, RETURN_MAGIC);
         let outcome = self.execute(func, budget)?;
+        if relocated {
+            self.cpu.write_reg(Reg::Sp, sp);
+        }
         // Which of our deliveries entered the guest that faulted: after an indirect jump into
         // freed memory, `lr` no longer says it.
         if !matches!(outcome, Outcome::Returned { .. }) && self.serial.is_some() {
@@ -3587,7 +3617,13 @@ impl<C: CpuBackend> Machine<C> {
         extra: &[u32],
         budget: u64,
     ) -> Result<Outcome, CpuError> {
-        let sp = self.cpu.read_reg(Reg::Sp);
+        let caller_sp = self.cpu.read_reg(Reg::Sp);
+        // Same reason as [`Self::call_guest`]: the extra arguments go on the stack the call
+        // will use, and the thread's is not ours to spend.
+        let sp = match loader::is_internal(caller_sp) {
+            true => Self::applet_stack_top(),
+            false => caller_sp,
+        };
         let bytes: Vec<u8> = extra.iter().flat_map(|word| word.to_le_bytes()).collect();
         // If the stack has no room, calling would mean writing outside it.
         if (sp as usize) < bytes.len() + 8 {
@@ -3597,7 +3633,7 @@ impl<C: CpuBackend> Machine<C> {
         self.cpu.write_mem(new_sp, &bytes)?;
         self.cpu.write_reg(Reg::Sp, new_sp);
         let outcome = self.call_guest(func, regs, budget);
-        self.cpu.write_reg(Reg::Sp, sp);
+        self.cpu.write_reg(Reg::Sp, caller_sp);
         outcome
     }
 

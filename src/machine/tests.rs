@@ -1174,6 +1174,37 @@ fn a_cooperative_thread_yields_and_resumes_where_it_stopped() {
     assert_eq!(machine.pending_threads, vec![thread]);
 }
 
+/// A call the emulator makes on the game's behalf never spends the stack of a suspended
+/// `IThread`.
+///
+/// Cave Story runs its whole loop in one: it calls `Suspend` from inside a function, and the
+/// function's frame — the saved `lr` among it — waits on that stack. `sp` then stays there, and
+/// the applet's `HandleEvent` we deliver for a key arrived on top of that frame, wiped it, and
+/// the thread came back to a zeroed frame and returned to address zero: the report says
+/// `invalid access at 0x00000000 at pc 0x00000000`, the interface says "O jogo parou", and the
+/// game stops on the HOME key.
+#[test]
+fn a_host_call_does_not_use_a_suspended_threads_stack() {
+    let mut machine = machine_at(std::path::Path::new("."));
+    let entry = machine.module.entry;
+    // `push {r4, lr}` ; `pop {r4, pc}`: the smallest function that spends stack.
+    let code = [0xe92d_4010u32, 0xe8bd_8010].map(u32::to_le_bytes).concat();
+    machine.cpu.write_mem(entry, &code).unwrap();
+    // The internal region is where `IThread::Start` puts a thread's stack.
+    let sp = loader::INTERNAL_BASE + 0x800;
+    machine.cpu.write_reg(Reg::Sp, sp);
+    machine.cpu.write_u32(sp - 8, 0xdead_beef).unwrap();
+
+    let outcome = machine.call_guest(entry, [0; 4], 100).unwrap();
+
+    assert!(matches!(outcome, Outcome::Returned { .. }));
+    assert_eq!(
+        machine.cpu.read_u32(sp - 8).unwrap(),
+        0xdead_beef,
+        "the host call pushed over the thread's suspended frame"
+    );
+}
+
 /// BREW's newer interfaces deliver the result through an output pointer, and EGL's
 /// `QueryInterface` must return a GL object — not itself.
 #[test]
