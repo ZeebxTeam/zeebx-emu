@@ -43,6 +43,7 @@ function signature is not here.
 | [31-z-wheel-settings-screen.md](31-z-wheel-settings-screen.md) | The Z-Wheel's Setup screen option by option: what breaks, the cause measured and the order to fix it |
 | [32-htpc-frontend.md](32-htpc-frontend.md) | The dedicated `zeebx-htpc` 10-foot frontend, shared `qt-core` bridge, pluggable `htpc-themes/` and per-theme colors |
 | [33-qx-formats.md](33-qx-formats.md) | QXEngine's `.qxt`/`.qxm`/`.qxa`: the Z-Wheel's 3D stage and slides, the reader in `video::qx` and the HTPC's `ZWheelScene` |
+| [34-applet-stack-and-ithread.md](34-applet-stack-and-ithread.md) | A game that runs its loop in an `IThread`, the host call that landed on its stack, the zeroed frame, and the 29 titles it touched |
 
 ## How to measure
 
