@@ -1,5 +1,5 @@
 /// Builds the shared `zeebx` QML module (`GameScreen`, `ZWheelScene`, `Library`, `Language`, `SettingsModel`,
-/// `Saves`, `Notices`, `Theme`), the OpenGL / frame C++ glue and the shared QRC assets used by
+/// `Saves`, `Notices`, `Theme`, `Achievements`), the OpenGL / frame C++ glue and the shared QRC assets used by
 /// both `zeebx-qt` (desktop) and `zeebx-htpc` (10-foot UI).
 fn main() {
     use cxx_qt_build::{CxxQtBuilder, QmlModule};
@@ -11,6 +11,7 @@ fn main() {
             "src/settings.rs",
             "src/dialogs.rs",
             "src/theme.rs",
+            "src/achievements.rs",
         ])
         .include_dir("src/cpp")
         .cpp_files([
