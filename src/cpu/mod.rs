@@ -283,6 +283,10 @@ pub mod dynarmic;
 #[cfg(any(test, target_arch = "wasm32", target_os = "ios", target_os = "vita"))]
 pub mod interpreter;
 
+/// The interpreter checked against Dynarmic, instruction by instruction. Only where both exist.
+#[cfg(all(test, not(any(target_arch = "wasm32", target_os = "ios", target_os = "vita"))))]
+mod differential;
+
 /// The alias the rest of the code uses to ask for "the default backend".
 #[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "vita")))]
 pub type DefaultBackend = dynarmic::DynarmicCpu;
