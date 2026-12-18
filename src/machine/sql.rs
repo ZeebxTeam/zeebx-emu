@@ -91,6 +91,14 @@ impl<C: CpuBackend> Machine<C> {
                         self.missing_files.insert(db_name);
                         return Ok(Some(EFAILED));
                     }
+                    // **A slide the package gains after the first open has to reach the applet.**
+                    // The writable copy is made once, and from then on the applet reads it — so a
+                    // package updated later (a porter wiring his game's slide into `ASSETS`, the
+                    // case that brought this up) was never seen. The package's file is the source
+                    // of the rows; when it changes, it is copied again.
+                    if db_name == "asset_cache" {
+                        self.refresh_from_package(&target.path, &db_name);
+                    }
                     // **The stage follows the game grid.** The slides of the 3D wheel come
                     // from this database, and the profile's `tt_game_info` — already synced by
                     // the time the stage asks, eight seconds into the boot — says which games
@@ -434,6 +442,30 @@ fn keep_only_owned_slides(
     Ok(())
 }
 
+/// Copies `packaged` over `writable` when the package's file changed since the last copy.
+/// Returns whether it copied.
+///
+/// The stamp is the package's modification time and size, kept in `<writable>.package`: the copy's
+/// own mtime moves every time the sync touches it, so it cannot be the comparison.
+fn refresh_copy(packaged: &std::path::Path, writable: &std::path::Path) -> bool {
+    let Ok(meta) = std::fs::metadata(packaged) else {
+        return false;
+    };
+    let stamp = format!(
+        "{} {}",
+        meta.modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos()),
+        meta.len()
+    );
+    let marker = writable.with_extension("package");
+    if std::fs::read_to_string(&marker).is_ok_and(|current| current == stamp) {
+        return false;
+    }
+    std::fs::copy(packaged, writable).is_ok() && std::fs::write(&marker, stamp).is_ok()
+}
+
 /// The first `dslid` handed to a slide of ours. The package's go from 50005 to 50095.
 const FIRST_GENERIC_SLIDE: i64 = 60000;
 /// How many slides of ours the stage gets at most. Each one is three 131 kB pictures the Z-Wheel
@@ -441,7 +473,23 @@ const FIRST_GENERIC_SLIDE: i64 = 60000;
 const MAX_GENERIC_SLIDES: usize = 64;
 
 impl<C: CpuBackend> Machine<C> {
-    /// Brings the stage in line with the game grid: one slide per game the user has — the
+    /// Copies `packaged` over `writable` when the package's file changed since the last copy.
+    /// Returns whether it copied.
+    ///
+    /// The writable copy is what the applet reads, and it is made once (copy-on-write). Without
+    /// this, a package updated after the first open — a slide wired into `asset_cache` by whoever
+    /// assembled it, for one — never reached the applet, and the stage kept whatever it had.
+    ///
+    /// The stamp is the package's modification time and size, kept in a file next to the copy:
+    /// the copy's own mtime moves every time the sync touches it, so it cannot be the comparison.
+    fn refresh_from_package(&mut self, writable: &std::path::Path, name: &str) {
+        let packaged = self.vfs.root().join(name);
+        if refresh_copy(&packaged, writable) && self.serial.is_some() {
+            self.log_serial(format!("<{name} copied again from the package: it changed>"));
+        }
+    }
+
+    /// Brings the stage in line with the game grid: one slide per game the user has - the
     /// package's where it has one, one of ours where it does not.
     ///
     /// `games` is the profile's `tt_game_info`, already down to the user's games. See
@@ -531,7 +579,7 @@ impl<C: CpuBackend> Machine<C> {
 
 #[cfg(test)]
 mod catalog_tests {
-    use super::{keep_only_owned, keep_only_owned_slides};
+    use super::{keep_only_owned, keep_only_owned_slides, refresh_copy};
 
     fn rows(path: &std::path::Path) -> Vec<(u32, u32, String)> {
         let connection = rusqlite::Connection::open(path).unwrap();
@@ -687,6 +735,32 @@ mod catalog_tests {
             .query_row("SELECT COUNT(*) FROM ASSETS WHERE type = 8", [], |row| row.get(0))
             .unwrap();
         assert_eq!(other, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A package updated after the applet's copy was made has to reach the applet — a slide
+    /// wired into `asset_cache` by whoever assembled it arrives this way.
+    #[test]
+    fn a_package_file_that_changed_is_copied_again() {
+        let dir = std::env::temp_dir().join(format!("zeebx-refresh-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (packaged, writable) = (dir.join("asset_cache"), dir.join("profile/asset_cache"));
+        std::fs::create_dir_all(writable.parent().unwrap()).unwrap();
+        std::fs::write(&packaged, b"first").unwrap();
+        std::fs::write(&writable, b"first").unwrap();
+        // The first copy records the package's stamp.
+        assert!(refresh_copy(&packaged, &writable));
+        // What the applet wrote stays while the package does not change.
+        std::fs::write(&writable, b"edited by the applet").unwrap();
+        assert!(!refresh_copy(&packaged, &writable));
+        assert_eq!(std::fs::read(&writable).unwrap(), b"edited by the applet");
+        // A new revision of the package replaces it.
+        std::fs::write(&packaged, b"second, with a new slide").unwrap();
+        assert!(refresh_copy(&packaged, &writable));
+        assert_eq!(std::fs::read(&writable).unwrap(), b"second, with a new slide");
+        // And a second time with the same package changes nothing.
+        std::fs::write(&writable, b"edited again").unwrap();
+        assert!(!refresh_copy(&packaged, &writable));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
