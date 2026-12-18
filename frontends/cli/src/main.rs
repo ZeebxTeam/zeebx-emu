@@ -423,6 +423,7 @@ fn main() -> ExitCode {
                 true => ui::settings::ZWheel {
                     end_of_life: true,
                     always_transitions: false,
+                    ..Default::default()
                 },
                 false => ui::settings::Settings::load().z_wheel,
             };

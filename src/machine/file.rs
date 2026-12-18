@@ -666,7 +666,7 @@ mod cfg_tests {
 
     #[test]
     fn without_end_of_life_only_the_two_keys_change() {
-        let options = ZWheel { end_of_life: false, always_transitions: false };
+        let options = ZWheel { end_of_life: false, always_transitions: false, ..ZWheel::default() };
         assert_eq!(
             adjust_cfg(ORIGINAL, options),
             "; EOL\r\nEOL=0\r\n#zeebomenu_hide - x\r\nzeebomenu_hide=0\r\nEOLX=1\r\nSlideOnceToForm=31\n"
@@ -675,7 +675,7 @@ mod cfg_tests {
 
     #[test]
     fn always_transitions_zero_the_slide_once() {
-        let options = ZWheel { end_of_life: true, always_transitions: true };
+        let options = ZWheel { end_of_life: true, always_transitions: true, ..ZWheel::default() };
         assert_eq!(
             adjust_cfg(ORIGINAL, options),
             "; EOL\r\nEOL=1\r\n#zeebomenu_hide - x\r\nzeebomenu_hide=1\r\nEOLX=1\r\nSlideOnceToForm=0\n"

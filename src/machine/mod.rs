@@ -3332,6 +3332,7 @@ impl<C: CpuBackend> Machine<C> {
             z_wheel: crate::config::ZWheel {
                 end_of_life: true,
                 always_transitions: false,
+                ..Default::default()
             },
             applet_closed: false,
             pending_activation: None,

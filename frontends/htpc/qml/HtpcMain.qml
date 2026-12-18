@@ -447,7 +447,7 @@ ApplicationWindow {
                         event.accepted = true
                         return
                     }
-                    if (screen.isScreenshotShortcut(event.key) && !event.isAutoRepeat) {
+                    if (screen.isScreenshotShortcut(event.key, event.text) && !event.isAutoRepeat) {
                         screen.screenshot(Qt.formatDateTime(new Date(), "yyyy-MM-dd_HH-mm-ss"))
                         event.accepted = true
                         return
@@ -458,7 +458,7 @@ ApplicationWindow {
                         return
                     }
                     if (!event.isAutoRepeat)
-                        screen.key(event.key, true)
+                        screen.key(event.key, event.text, true)
                     event.accepted = true
                     return
                 }
@@ -520,7 +520,7 @@ ApplicationWindow {
 
             Keys.onReleased: (event) => {
                 if (root.playing && !root.quickMenuOpen && !event.isAutoRepeat) {
-                    screen.key(event.key, false)
+                    screen.key(event.key, event.text, false)
                     event.accepted = true
                 }
             }

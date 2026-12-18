@@ -513,6 +513,11 @@ ApplicationWindow {
                         label: "settings.z_wheel_transitions"
                         hint: "settings.z_wheel_transitions.hint"
                     }
+                    Option {
+                        keyId: "z_wheel.abrir_ao_iniciar"
+                        label: "settings.z_wheel_start"
+                        hint: "settings.z_wheel_start.hint"
+                    }
 
                     SectionTitle { text: window.tr("settings.discord") }
                     Option {
@@ -602,12 +607,12 @@ ApplicationWindow {
                     focus: true
                     Keys.onPressed: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, true)
+                            cfg.key(event.key, event.text, event.modifiers, true)
                         event.accepted = true
                     }
                     Keys.onReleased: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, false)
+                            cfg.key(event.key, event.text, event.modifiers, false)
                         event.accepted = true
                     }
 
@@ -1254,12 +1259,12 @@ ApplicationWindow {
                     focus: true
                     Keys.onPressed: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, true)
+                            cfg.key(event.key, event.text, event.modifiers, true)
                         event.accepted = true
                     }
                     Keys.onReleased: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, false)
+                            cfg.key(event.key, event.text, event.modifiers, false)
                         event.accepted = true
                     }
 
@@ -1276,10 +1281,10 @@ ApplicationWindow {
 
                         Repeater {
                             model: [
-                                ["screenshot", "controls.shortcut.screenshot", "controls.shortcut.waiting", "controls.shortcut.reset"],
+                                ["screenshot", "controls.shortcut.screenshot", "controls.shortcut.waiting_any", "controls.shortcut.reset"],
                                 ["avancar", "controls.shortcut.fast_forward", "controls.shortcut.waiting_any", "controls.shortcut.reset_ff"],
                                 ["voltar", "controls.shortcut.rewind", "controls.shortcut.waiting_any", "controls.shortcut.reset_rewind"],
-                                ["reiniciar", "controls.shortcut.restart", "controls.shortcut.waiting", "controls.shortcut.reset_restart"],
+                                ["reiniciar", "controls.shortcut.restart", "controls.shortcut.waiting_any", "controls.shortcut.reset_restart"],
                                 // The save state ones: the factory default changes with the
                                 // system, and the button says so.
                                 ["salvar_estado", "controls.shortcut.save_state", "controls.shortcut.waiting_combo", ""],

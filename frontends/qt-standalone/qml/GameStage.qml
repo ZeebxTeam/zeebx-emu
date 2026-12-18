@@ -123,11 +123,11 @@ Item {
                 // Holding does not save or load thirty times. The notice arrives via `stateSerial`.
                 if (!event.isAutoRepeat)
                     screen.stateShortcut(event.key, event.modifiers)
-            } else if (screen.isScreenshotShortcut(event.key)) {
+            } else if (screen.isScreenshotShortcut(event.key, event.text)) {
                 // Holding the key takes one screenshot, not thirty.
                 if (!event.isAutoRepeat)
                     stage.screenshot()
-            } else if (screen.isResetShortcut(event.key)) {
+            } else if (screen.isResetShortcut(event.key, event.text)) {
                 // Holding does not reset thirty times: the game would restart on every repeat.
                 if (!event.isAutoRepeat)
                     stage.restart()
@@ -141,14 +141,14 @@ Item {
                        || (event.key === Qt.Key_Return && (event.modifiers & Qt.AltModifier))) {
                 stage.fullScreenRequested()
             } else if (!event.isAutoRepeat) {
-                key(event.key, true)
+                key(event.key, event.text, true)
             }
             event.accepted = true
         }
         Keys.onReleased: (event) => {
-            if (!event.isAutoRepeat && !screen.isScreenshotShortcut(event.key)
-                    && !screen.isResetShortcut(event.key)) {
-                key(event.key, false)
+            if (!event.isAutoRepeat && !screen.isScreenshotShortcut(event.key, event.text)
+                    && !screen.isResetShortcut(event.key, event.text)) {
+                key(event.key, event.text, false)
             }
             event.accepted = true
         }

@@ -297,10 +297,11 @@ pub mod qobject {
 
         /// A `Qt::Key` in the settings window: lights up the button in the art, and with a capture
         /// open becomes its source. Esc gives up the capture.
+        /// `text` is the layout's character, for keys outside egui's table such as `ç`.
         /// `modifiers` are the event's `Qt::KeyboardModifiers`: they count when capturing the save
         /// state shortcuts, which accept combinations.
         #[qinvokable]
-        fn key(self: Pin<&mut SettingsModel>, code: i32, modifiers: i32, pressed: bool);
+        fn key(self: Pin<&mut SettingsModel>, code: i32, text: &QString, modifiers: i32, pressed: bool);
 
         /// The per-frame read of the tab: the controller, the capture by controller button and the
         /// calibration in progress.
@@ -449,7 +450,7 @@ pub mod qobject {
     }
 }
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -512,7 +513,9 @@ pub struct SettingsModelRust {
     /// When the open capture started. See [`qobject::SettingsModel::capture_hint`].
     capture_since: Option<std::time::Instant>,
     /// The keys pressed in the settings window, to light up the art.
-    key_events: HashSet<Key>,
+    key_events: HashSet<String>,
+    /// The key name each Qt key code produced when pressed, for releasing it with empty text.
+    key_names: HashMap<i32, String>,
     /// The calibration in progress: the port and the still readings gathered so far.
     calibrating: Option<(usize, Vec<[f32; 3]>)>,
     /// The key of the game whose settings this window edits; empty, the global ones. See
@@ -628,32 +631,83 @@ impl Shortcut {
         }
     }
 
-    /// Whether the key already belongs to this shortcut.
-    fn has_key(self, shortcuts: &Shortcuts, key: Key) -> bool {
+    /// The controller sources bound to any shortcut, including fast-forward and rewind.
+    fn controller_sources<'a>(self, shortcuts: &'a Shortcuts) -> &'a [Source] {
         match self {
-            Self::Screenshot => Key::from_name(&shortcuts.screenshot) == Some(key),
-            Self::FastForward => shortcuts.fast_forward.iter().any(|source| is_key(source, key)),
-            Self::Rewind => shortcuts.rewind.iter().any(|source| is_key(source, key)),
-            Self::Reset => Key::from_name(&shortcuts.restart) == Some(key),
+            Self::FastForward => &shortcuts.fast_forward,
+            Self::Rewind => &shortcuts.rewind,
+            _ => self
+                .buttons(shortcuts)
+                .map(Vec::as_slice)
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the key already belongs to this shortcut. The comparison is by canonical key
+    /// name, so a layout character such as `ç` works too.
+    fn has_key_name(self, shortcuts: &Shortcuts, name: &str) -> bool {
+        let target = zeebx::ui::host_input::canonical_key_name(name);
+        let same = |bound: &str| zeebx::ui::host_input::canonical_key_name(bound) == target;
+        match self {
+            Self::Screenshot => same(&shortcuts.screenshot),
+            Self::Reset => same(&shortcuts.restart),
+            Self::FastForward => shortcuts.fast_forward.iter().any(|source| match source {
+                Source::Key { name } => same(name),
+                _ => false,
+            }),
+            Self::Rewind => shortcuts.rewind.iter().any(|source| match source {
+                Source::Key { name } => same(name),
+                _ => false,
+            }),
             // A combination only takes the key when it is the key alone: Shift+F2 leaves F2 free,
             // because in the game window the combination only matches with the same modifiers.
             _ => self
                 .combo(shortcuts)
                 .and_then(|text| KeyCombo::read(text))
-                .is_some_and(|combo| {
-                    combo.modifiers.is_empty() && combo.key == key
-                }),
+                .is_some_and(|combo| combo.modifiers.is_empty() && same(combo.key.name())),
         }
     }
 
-    /// The sources of a shortcut that accepts a key or a button. The screenshot and the restart
-    /// are not such shortcuts.
+    fn has_key(self, shortcuts: &Shortcuts, key: Key) -> bool {
+        self.has_key_name(shortcuts, key.name())
+    }
+
+    /// The sources of a shortcut that accepts a key or a button in its own field. The Toggle
+    /// ones (screenshot, restart and the save state keys) keep their keyboard binding in a
+    /// separate string and their controller buttons in [`Shortcuts::buttons`].
     fn origins(self, shortcuts: &mut Shortcuts) -> Option<&mut Vec<Source>> {
         match self {
             Self::FastForward => Some(&mut shortcuts.fast_forward),
             Self::Rewind => Some(&mut shortcuts.rewind),
             _ => None,
         }
+    }
+
+    /// Controller buttons bound to a shortcut whose keyboard half is a string.
+    fn buttons(self, shortcuts: &Shortcuts) -> Option<&Vec<Source>> {
+        Some(match self {
+            Self::Screenshot => &shortcuts.buttons.screenshot,
+            Self::Reset => &shortcuts.buttons.restart,
+            Self::SaveState => &shortcuts.buttons.save_state,
+            Self::LoadState => &shortcuts.buttons.load_state,
+            Self::NextSlot => &shortcuts.buttons.next_slot,
+            Self::PreviousSlot => &shortcuts.buttons.previous_slot,
+            Self::UndoLoad => &shortcuts.buttons.undo_load,
+            Self::FastForward | Self::Rewind => return None,
+        })
+    }
+
+    fn buttons_mut(self, shortcuts: &mut Shortcuts) -> Option<&mut Vec<Source>> {
+        Some(match self {
+            Self::Screenshot => &mut shortcuts.buttons.screenshot,
+            Self::Reset => &mut shortcuts.buttons.restart,
+            Self::SaveState => &mut shortcuts.buttons.save_state,
+            Self::LoadState => &mut shortcuts.buttons.load_state,
+            Self::NextSlot => &mut shortcuts.buttons.next_slot,
+            Self::PreviousSlot => &mut shortcuts.buttons.previous_slot,
+            Self::UndoLoad => &mut shortcuts.buttons.undo_load,
+            Self::FastForward | Self::Rewind => return None,
+        })
     }
 }
 
@@ -669,17 +723,30 @@ const SHORTCUTS: [Shortcut; 9] = [
     Shortcut::UndoLoad,
 ];
 
-/// The shortcut that reserves the source: fast-forward or rewind.
+/// The shortcut that reserves the source: a controller button assigned to any shortcut.
 fn shortcut_for_source(shortcuts: &Shortcuts, origin: &Source) -> Shortcut {
-    match shortcuts.rewind.contains(origin) {
-        true => Shortcut::Rewind,
-        false => Shortcut::FastForward,
+    if shortcuts.rewind.contains(origin) {
+        return Shortcut::Rewind;
     }
+    if shortcuts.fast_forward.contains(origin) {
+        return Shortcut::FastForward;
+    }
+    SHORTCUTS
+        .into_iter()
+        .find(|which| which.buttons(shortcuts).is_some_and(|buttons| buttons.contains(origin)))
+        .unwrap_or(Shortcut::FastForward)
 }
 
-/// Whether the source is the key. By the key, never by the text: see `ui::host_input::key_pressed`.
-fn is_key(source: &Source, key: Key) -> bool {
-    matches!(source, Source::Key { name } if Key::from_name(name) == Some(key))
+/// Whether the source is the key. By canonical key name, never by the text: see
+/// `ui::host_input::key_pressed`.
+fn is_key_name(source: &Source, name: &str) -> bool {
+    match source {
+        Source::Key { name: bound } => {
+            zeebx::ui::host_input::canonical_key_name(bound)
+                == zeebx::ui::host_input::canonical_key_name(name)
+        }
+        _ => false,
+    }
 }
 
 /// How many still readings the motion calibration gathers: half a second at 100 per second.
@@ -706,6 +773,7 @@ fn boolean<'a>(settings: &'a mut Settings, key_id: &str) -> Option<&'a mut bool>
     Some(match key_id {
         "z_wheel.fim_de_vida" => &mut settings.z_wheel.end_of_life,
         "z_wheel.transicoes_sempre" => &mut settings.z_wheel.always_transitions,
+        "z_wheel.abrir_ao_iniciar" => &mut settings.z_wheel.start_in_z_wheel,
         "game_names_from_file" => &mut settings.game_names_from_file,
         "discord.ativo" => &mut settings.discord.active,
         "atualizacoes.ao_abrir" => &mut settings.updates.on_launch,
@@ -1281,8 +1349,8 @@ impl qobject::SettingsModel {
 
 /// The first port and the Zeebo button the key is mapped to, if it is. Every port counts, not only
 /// the enabled ones: enabling a port later must not create the collision the capture rejected.
-fn key_owner(settings: &Settings, key: Key) -> Option<(usize, &'static str)> {
-    owner(settings, |source| is_key(source, key))
+fn key_owner(settings: &Settings, name: &str) -> Option<(usize, &'static str)> {
+    owner(settings, |source| is_key_name(source, name))
 }
 
 /// The Zeebo button, and the port, that already has a source satisfying `is_match`.
@@ -1472,26 +1540,43 @@ impl qobject::SettingsModel {
         self.as_mut().controls_changed();
     }
 
-    pub fn key(mut self: Pin<&mut Self>, code: i32, modifiers: i32, pressed: bool) {
-        let Some(key) = super::bridge::qt_key(code) else {
-            return;
+    pub fn key(mut self: Pin<&mut Self>, code: i32, text: &QString, modifiers: i32, pressed: bool) {
+        let text = String::from(text);
+        let name = if pressed {
+            let Some(name) = super::bridge::qt_key_name(code, &text) else {
+                return;
+            };
+            self.as_mut().rust_mut().key_names.insert(code, name.clone());
+            name
+        } else {
+            let stored = self.as_mut().rust_mut().key_names.remove(&code);
+            match stored.or_else(|| super::bridge::qt_key_name(code, &text)) {
+                Some(name) => name,
+                None => return,
+            }
         };
         let port = self.port();
         let mut rust = self.as_mut().rust_mut();
         match pressed {
-            true => rust.key_events.insert(key),
-            false => rust.key_events.remove(&key),
+            true => rust.key_events.insert(name.clone()),
+            false => rust.key_events.remove(&name),
         };
         if !pressed {
             return;
         }
+        let key = Key::from_name(&name);
         if let Some(which) = rust.capturing_shortcut.take() {
             drop(rust);
-            if key == Key::Escape {
+            if name == "Escape" {
                 return;
             }
             match which.combo(&Shortcuts::default()) {
                 Some(_) => {
+                    // The save state shortcuts are stored as a `KeyCombo`, which only knows the
+                    // egui key table; a layout character outside it cannot be represented there.
+                    let Some(key) = key else {
+                        return;
+                    };
                     let modifiers = super::bridge::qt_modifiers(modifiers);
                     self.as_mut().set_combo(
                         which,
@@ -1501,28 +1586,31 @@ impl qobject::SettingsModel {
                         },
                     );
                 }
-                None => self.as_mut().set_shortcut(which, Source::key(key.name())),
+                None => {
+                    let name = key.map(|key| key.name().to_string()).unwrap_or(name);
+                    self.as_mut().set_shortcut(which, Source::key(&name));
+                }
             }
             return;
         }
         let Some(button) = rust.capturing.take() else {
             return;
         };
-        if key == Key::Escape {
+        drop(rust);
+        if key == Some(Key::Escape) {
             return;
         }
-        drop(rust);
         // A shortcut's key does not become a button: in the game window the shortcut wins, and
         // the button would look mapped without responding.
         let rejection = self.with(|emu_core| {
             if let Some(which) = SHORTCUTS
                 .into_iter()
-                .find(|which| which.has_key(&emu_core.settings.shortcuts, key))
+                .find(|which| which.has_key_name(&emu_core.settings.shortcuts, &name))
             {
                 let catalog = &emu_core.catalog;
                 let text = catalog.format(
                     "controls.shortcut.is_shortcut",
-                    &[("key", key.name()), ("shortcut", catalog.get(which.key_id()))],
+                    &[("key", &name), ("shortcut", catalog.get(which.key_id()))],
                 );
                 return Some(text);
             }
@@ -1531,7 +1619,7 @@ impl qobject::SettingsModel {
                 .settings
                 .controls
                 .player_mut(port)
-                .bind_entry(&button, Source::key(key.name()));
+                .bind_entry(&button, Source::key(&name));
             None
         });
         self.as_mut().rust_mut().rejection = rejection.map(|text| (false, text));
@@ -1544,27 +1632,39 @@ impl qobject::SettingsModel {
         };
         self.with(|emu_core| {
             let shortcuts = &emu_core.settings.shortcuts;
-            if let Some(text) = which.combo(shortcuts) {
-                return QString::from(&match KeyCombo::read(text) {
-                    Some(combo) => combo.label(),
-                    None => emu_core.catalog.get("controls.unbound").to_string(),
+            let unbound = || emu_core.catalog.get("controls.unbound").to_string();
+            if matches!(which, Shortcut::FastForward | Shortcut::Rewind) {
+                let origins = match which {
+                    Shortcut::FastForward => &shortcuts.fast_forward,
+                    Shortcut::Rewind => &shortcuts.rewind,
+                    _ => unreachable!(),
+                };
+                return QString::from(&match origins.is_empty() {
+                    true => unbound(),
+                    false => origins.iter().map(Source::label).collect::<Vec<_>>().join(", "),
                 });
             }
-            let origins = match which {
-                Shortcut::Screenshot => return QString::from(&shortcuts.screenshot),
-                Shortcut::Reset => {
-                    return QString::from(match shortcuts.restart.is_empty() {
-                        true => emu_core.catalog.get("controls.unbound"),
-                        false => shortcuts.restart.as_str(),
-                    });
-                }
-                Shortcut::FastForward => &shortcuts.fast_forward,
-                Shortcut::Rewind => &shortcuts.rewind,
-                _ => return QString::default(),
+            let keyboard = match which {
+                Shortcut::Screenshot => shortcuts.screenshot.clone(),
+                Shortcut::Reset => shortcuts.restart.clone(),
+                _ => match which.combo(shortcuts) {
+                    Some(text) if !text.is_empty() => match KeyCombo::read(text) {
+                        Some(combo) => combo.label(),
+                        None => unbound(),
+                    },
+                    _ => String::new(),
+                },
             };
-            QString::from(&match origins.is_empty() {
-                true => emu_core.catalog.get("controls.unbound").to_string(),
-                false => origins.iter().map(Source::label).collect::<Vec<_>>().join(", "),
+            let mut parts = Vec::new();
+            if !keyboard.is_empty() && keyboard != unbound() {
+                parts.push(keyboard);
+            }
+            if let Some(buttons) = which.buttons(shortcuts) {
+                parts.extend(buttons.iter().map(Source::label));
+            }
+            QString::from(&match parts.is_empty() {
+                true => unbound(),
+                false => parts.join(", "),
             })
         })
     }
@@ -1592,6 +1692,14 @@ impl qobject::SettingsModel {
             return;
         };
         self.as_mut().rust_mut().capturing_shortcut = None;
+        self.with(|emu_core| {
+            if let Some(buttons) = which.buttons_mut(&mut emu_core.settings.shortcuts)
+                && !buttons.is_empty()
+            {
+                buttons.clear();
+                emu_core.save_settings();
+            }
+        });
         if which.combo(&Shortcuts::default()).is_some() {
             if let Some(fallback) = KeyCombo::read(which.fallback()) {
                 self.as_mut().set_combo(which, fallback);
@@ -1611,10 +1719,10 @@ impl qobject::SettingsModel {
         })
     }
 
-    /// A controller button for the open capture of a shortcut that accepts a button. The
-    /// screenshot is keyboard only, and for it this does nothing.
+    /// A controller button for the open shortcut capture. Every shortcut accepts one: fast-forward
+    /// and rewind replace their source, the rest gain a controller binding beside their key.
     pub fn read_controller_shortcut(mut self: Pin<&mut Self>) {
-        let Some(which @ (Shortcut::FastForward | Shortcut::Rewind)) = self.rust().capturing_shortcut else {
+        let Some(which) = self.rust().capturing_shortcut else {
             return;
         };
         let button = self.with(|emu_core| {
@@ -1623,8 +1731,49 @@ impl qobject::SettingsModel {
         });
         if let Some(button) = button {
             self.as_mut().rust_mut().capturing_shortcut = None;
-            self.as_mut().set_shortcut(which, button);
+            self.as_mut().set_shortcut_button(which, button);
         }
+    }
+
+    /// Binds a controller button to a shortcut that keeps its keyboard half in a string or
+    /// combination. The same button cannot serve two shortcuts.
+    fn set_shortcut_button(mut self: Pin<&mut Self>, which: Shortcut, button: Source) {
+        if matches!(which, Shortcut::FastForward | Shortcut::Rewind) {
+            self.as_mut().set_shortcut(which, button);
+            return;
+        }
+        let rejection = self.with(|emu_core| {
+            let catalog = &emu_core.catalog;
+            if let Some(other) = SHORTCUTS.into_iter().find(|other| {
+                *other != which
+                    && other.controller_sources(&emu_core.settings.shortcuts).contains(&button)
+            }) {
+                return Some(catalog.format(
+                    "controls.shortcut.taken_shortcut",
+                    &[("key", &button.label()), ("shortcut", catalog.get(other.key_id()))],
+                ));
+            }
+            // A button also assigned to a Zeebo button works as the shortcut: the same rule as
+            // fast-forward and rewind, which warn that the shortcut wins in the game.
+            let warning = owner(&emu_core.settings, |source| *source == button).map(|(port, mapped)| {
+                let mapped = catalog.get(&format!("button.{mapped}")).to_string();
+                let port = (port + 1).to_string();
+                catalog.format(
+                    "controls.shortcut.shared",
+                    &[("key", &button.label()), ("button", &mapped), ("port", &port)],
+                )
+            });
+            let shortcuts = &mut emu_core.settings.shortcuts;
+            // One button per shortcut: assigning another replaces the previous controller
+            // binding, while the keyboard key stays as it was.
+            if let Some(buttons) = which.buttons_mut(shortcuts) {
+                *buttons = vec![button.clone()];
+                emu_core.save_settings();
+            }
+            warning
+        });
+        self.as_mut().rust_mut().rejection = rejection.map(|text| (true, text));
+        self.as_mut().apply(Effect::default());
     }
 
     /// The hint for a capture that has been waiting for more than [`HINT_DELAY`] without any
@@ -1635,8 +1784,7 @@ impl qobject::SettingsModel {
     /// the capture right away, so the long wait is always someone trying a controller.
     pub fn capture_hint(&self) -> QString {
         let rust = self.rust();
-        let opened = rust.capturing.is_some()
-            || matches!(rust.capturing_shortcut, Some(Shortcut::FastForward | Shortcut::Rewind));
+        let opened = rust.capturing.is_some() || rust.capturing_shortcut.is_some();
         let Some(since) = rust.capture_since.filter(|_| opened) else {
             return QString::default();
         };
@@ -1678,18 +1826,34 @@ impl qobject::SettingsModel {
                 if matches!(key, Key::Escape | Key::P | Key::F11) {
                     return Some(catalog.format("controls.shortcut.reserved", &[("key", key.name())]));
                 }
-                if let Some(other) = SHORTCUTS
-                    .into_iter()
-                    .find(|other| *other != which && other.has_key(&emu_core.settings.shortcuts, key))
-                {
+            }
+            if let Source::Key { name } = &origin {
+                if let Some(other) = SHORTCUTS.into_iter().find(|other| {
+                    *other != which && other.has_key_name(&emu_core.settings.shortcuts, name)
+                }) {
                     return Some(catalog.format(
                         "controls.shortcut.taken_shortcut",
                         &[("key", &source_label), ("shortcut", catalog.get(other.key_id()))],
                     ));
                 }
             }
-            let owner = owner(&emu_core.settings, |source| *source == origin)
-                .or_else(|| key.and_then(|key| key_owner(&emu_core.settings, key)));
+            if matches!(origin, Source::Button { .. }) {
+                if let Some(other) = SHORTCUTS.into_iter().find(|other| {
+                    *other != which
+                        && other.controller_sources(&emu_core.settings.shortcuts).contains(&origin)
+                }) {
+                    return Some(catalog.format(
+                        "controls.shortcut.taken_shortcut",
+                        &[("key", &source_label), ("shortcut", catalog.get(other.key_id()))],
+                    ));
+                }
+            }
+            let owner = owner(&emu_core.settings, |source| *source == origin).or_else(|| {
+                match &origin {
+                    Source::Key { name } => key_owner(&emu_core.settings, name),
+                    _ => None,
+                }
+            });
             let conflict = owner.map(|(port, button)| {
                 let button = catalog.get(&format!("button.{button}")).to_string();
                 let port = (port + 1).to_string();
@@ -1755,7 +1919,7 @@ impl qobject::SettingsModel {
                     &[("key", &label), ("shortcut", catalog.get(other.key_id()))],
                 ));
             }
-            if alone && let Some((port, button)) = key_owner(&emu_core.settings, key) {
+            if alone && let Some((port, button)) = key_owner(&emu_core.settings, key.name()) {
                 let button = catalog.get(&format!("button.{button}")).to_string();
                 let port = (port + 1).to_string();
                 return Some(catalog.format(
@@ -2110,4 +2274,40 @@ fn string_list(texts: Vec<String>) -> QStringList {
         list.append(QString::from(&text));
     }
     QStringList::from(&list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcut_keys_compare_by_canonical_name() {
+        let shortcuts = Shortcuts {
+            screenshot: "ç".into(),
+            ..Shortcuts::default()
+        };
+        assert!(Shortcut::Screenshot.has_key_name(&shortcuts, "ç"));
+        assert!(Shortcut::Screenshot.has_key_name(&shortcuts, "Ç"));
+        assert!(!Shortcut::Screenshot.has_key_name(&shortcuts, "C"));
+        // The factory screenshot key is still found through the canonical name.
+        assert!(Shortcut::Screenshot.has_key_name(&Shortcuts::default(), "F9"));
+        assert!(Shortcut::FastForward.has_key_name(&Shortcuts::default(), "F10"));
+    }
+
+    #[test]
+    fn shortcut_controller_sources_include_fast_forward_and_new_buttons() {
+        let mut shortcuts = Shortcuts::default();
+        shortcuts.buttons.save_state = vec![Source::button("Select")];
+        assert!(
+            Shortcut::SaveState
+                .controller_sources(&shortcuts)
+                .contains(&Source::button("Select"))
+        );
+        assert!(
+            Shortcut::FastForward
+                .controller_sources(&shortcuts)
+                .contains(&Source::key("F10"))
+        );
+        assert!(Shortcut::Screenshot.controller_sources(&shortcuts).is_empty());
+    }
 }

@@ -71,9 +71,10 @@ pub mod qobject {
         #[qinvokable]
         fn step(self: Pin<&mut Self>);
 
-        /// A `Qt::Key` pressed or released.
+        /// A `Qt::Key` pressed or released. `text` is the character the layout produced: an ABNT2
+        /// `ç` can arrive with an ASCII key code and the real character only in `text`.
         #[qinvokable]
-        fn key(self: Pin<&mut Self>, code: i32, pressed: bool);
+        fn key(self: Pin<&mut Self>, code: i32, text: &QString, pressed: bool);
 
         /// The window lost focus: no key stays pressed.
         #[qinvokable]
@@ -83,10 +84,11 @@ pub mod qobject {
         #[qinvokable]
         fn close(self: Pin<&mut Self>);
 
-        /// Whether the `Qt::Key` is the screenshot shortcut. See `shortcuts.screenshot`.
+        /// Whether the `Qt::Key` and its layout text are the screenshot shortcut. See
+        /// `shortcuts.screenshot`.
         #[qinvokable]
         #[cxx_name = "isScreenshotShortcut"]
-        fn is_screenshot_shortcut(self: &Self, code: i32) -> bool;
+        fn is_screenshot_shortcut(self: &Self, code: i32, text: &QString) -> bool;
 
         /// Saves the frame on screen. `timestamp` is the local time, ready for the file name.
         /// The notice arrives later, through `screenshotSerial`.
@@ -146,9 +148,11 @@ pub mod qobject {
         fn pause(self: Pin<&mut Self>) -> bool;
 
         /// Whether the `Qt::Key` is the restart shortcut. See `shortcuts.restart`.
+        /// Whether the `Qt::Key` and its layout text are the restart shortcut. See
+        /// `shortcuts.restart`.
         #[qinvokable]
         #[cxx_name = "isResetShortcut"]
-        fn is_reset_shortcut(self: &Self, code: i32) -> bool;
+        fn is_reset_shortcut(self: &Self, code: i32, text: &QString) -> bool;
 
         /// Restarts the open game. Returns whether it restarted; on failure, the previous one
         /// keeps going, and the status line says why.
@@ -312,6 +316,9 @@ pub struct GameScreenRust {
     /// The screen that went to the `FrameItem` as an image: generation and writes. If equal,
     /// there is nothing to upload. `None` when what is there is the GPU texture, or nothing.
     key_id: Option<(u64, u64)>,
+    /// The key name a `Qt::Key` produced when it went down, so the release clears the same one even
+    /// if the layout gives no text on the release event.
+    key_names: std::collections::HashMap<i32, String>,
 }
 
 impl cxx_qt::Initialize for qobject::GameScreen {
@@ -353,6 +360,9 @@ impl qobject::GameScreen {
         let current_key = self.rust().key_id;
         let (tick, show, dest, smooth_filter, debug_panel) = emu_core::with(|emu_core| {
             let tick = emu_core.step(area);
+            // A controller restart shortcut replaced the session: its frame is new even if the
+            // old cached image key happened to repeat.
+            let current_key = if tick.restarted { None } else { current_key };
             let debug_panel = emu_core.debug_panel();
             // Copied first: `frame` borrows the whole core to bring the frame back from the GPU.
             let (scaling, keep_aspect, smooth) = {
@@ -391,6 +401,10 @@ impl qobject::GameScreen {
             let fitted = fit_viewport(area, scaling, keep_aspect, height, aspect);
             (tick, show, centered(area, fitted), smooth, debug_panel)
         });
+        if tick.restarted {
+            self.as_mut().rust_mut().key_id = None;
+            self.as_mut().clear();
+        }
         match show {
             Show::Texture { texture, clip } => {
                 self.as_mut().rust_mut().key_id = None;
@@ -407,6 +421,9 @@ impl qobject::GameScreen {
             if self.run_state() != &state {
                 self.as_mut().set_run_state(state);
             }
+        }
+        if tick.state_notice.is_some() {
+            self.as_mut().show_state_notice(tick.state_notice);
         }
         let (texts, history) = debug_panel.unwrap_or_default();
         let texts = QString::from(&texts.join("   ·   "));
@@ -479,10 +496,22 @@ impl qobject::GameScreen {
         }
     }
 
-    pub fn key(self: Pin<&mut Self>, code: i32, pressed: bool) {
-        if let Some(key) = qt_key(code) {
-            emu_core::with(|emu_core| emu_core.key(key, pressed));
-        }
+    pub fn key(mut self: Pin<&mut Self>, code: i32, text: &QString, pressed: bool) {
+        let text = String::from(text);
+        let name = if pressed {
+            let Some(name) = qt_key_name(code, &text) else {
+                return;
+            };
+            self.as_mut().rust_mut().key_names.insert(code, name.clone());
+            name
+        } else {
+            let stored = self.as_mut().rust_mut().key_names.remove(&code);
+            match stored.or_else(|| qt_key_name(code, &text)) {
+                Some(name) => name,
+                None => return,
+            }
+        };
+        emu_core::with(|emu_core| emu_core.key(&name, pressed));
     }
 
     pub fn is_state_shortcut(&self, code: i32, modifiers: i32) -> bool {
@@ -562,8 +591,12 @@ impl qobject::GameScreen {
         self.as_mut().set_state_serial(generation);
     }
 
-    pub fn is_screenshot_shortcut(&self, code: i32) -> bool {
-        qt_key(code).is_some_and(|key| emu_core::with(|emu_core| emu_core.is_screenshot_shortcut(key)))
+    pub fn is_screenshot_shortcut(&self, code: i32, text: &QString) -> bool {
+        let text = String::from(text);
+        let Some(name) = qt_key_name(code, &text) else {
+            return false;
+        };
+        emu_core::with(|emu_core| emu_core.is_screenshot_shortcut(&name))
     }
 
     pub fn screenshot(self: Pin<&mut Self>, timestamp: &QString) {
@@ -590,8 +623,12 @@ impl qobject::GameScreen {
         })
     }
 
-    pub fn is_reset_shortcut(&self, code: i32) -> bool {
-        qt_key(code).is_some_and(|key| emu_core::with(|emu_core| emu_core.is_reset_shortcut(key)))
+    pub fn is_reset_shortcut(&self, code: i32, text: &QString) -> bool {
+        let text = String::from(text);
+        let Some(name) = qt_key_name(code, &text) else {
+            return false;
+        };
+        emu_core::with(|emu_core| emu_core.is_reset_shortcut(&name))
     }
 
     pub fn restart(mut self: Pin<&mut Self>) -> bool {
@@ -708,9 +745,32 @@ pub(super) fn qt_modifiers(bits: i32) -> Modifiers {
 
 /// The name egui gives the key, from the `Qt::Key`. It is the name stored in `settings.json`:
 /// switching interfaces must not undo anyone's mapping.
+///
 /// The `egui::Key` of a `Qt::Key`, going through the name.
 pub(super) fn qt_key(code: i32) -> Option<Key> {
     key_name(code).and_then(|name| Key::from_name(&name))
+}
+
+/// The canonical key name for a Qt key event, including layouts egui has no variant for.
+///
+/// `Qt::Key_Ccedilla` (`0xC7`) and a layout that sends an ASCII virtual key with `ç` in `text`
+/// both become `ç`; the mapping compares canonical names, not enum variants. The release of a
+/// pressed key is remembered by code in the two bridges so a release with empty text still clears
+/// the same source.
+pub(super) fn qt_key_name(code: i32, text: &str) -> Option<String> {
+    let mut chars = text.chars();
+    if let (Some(character), None) = (chars.next(), chars.next())
+        && !character.is_ascii()
+        && !character.is_control()
+    {
+        return Some(zeebx::ui::host_input::canonical_key_name(&character.to_string()));
+    }
+    if let Some(key) = qt_key(code) {
+        return Some(key.name().to_string());
+    }
+    let character = char::from_u32(u32::try_from(code).ok()?)?;
+    (!character.is_ascii() && !character.is_control())
+        .then(|| zeebx::ui::host_input::canonical_key_name(&character.to_string()))
 }
 
 fn key_name(code: i32) -> Option<String> {
@@ -753,7 +813,7 @@ fn key_name(code: i32) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Key, Modifiers, qt_modifiers, qt_key};
+    use super::{Key, Modifiers, qt_key, qt_key_name, qt_modifiers};
 
     /// The Mac's ⌘ reaches Qt as Control; Control, as Meta.
     #[test]
@@ -798,5 +858,16 @@ mod tests {
             assert_eq!(qt_key(code), Key::from_name(name), "{name}");
             assert!(Key::from_name(name).is_some(), "{name} is not an egui key");
         }
+    }
+
+    /// On an ABNT2 keyboard `ç` can arrive either as Qt's `Key_Ccedilla` (which is U+00C7, the
+    /// uppercase codepoint) or as an ASCII virtual key whose layout text is `ç`. Both, with or
+    /// without Shift, must give the one lowercase character the mapping stores.
+    #[test]
+    fn the_abnt2_cedilla_has_one_canonical_name() {
+        for (code, text) in [(0x0c7, ""), (0x0c7, "ç"), (0x43, "ç"), (0x43, "Ç")] {
+            assert_eq!(qt_key_name(code, text).as_deref(), Some("ç"), "{code:#x} {text:?}");
+        }
+        assert_eq!(qt_key_name(0x5a, "z").as_deref(), Some("Z"));
     }
 }
