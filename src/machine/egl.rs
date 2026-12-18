@@ -122,15 +122,20 @@ impl<C: CpuBackend> Machine<C> {
                 let text = match a[1] {
                     gles::EGL_VENDOR => "Zeebx",
                     gles::EGL_VERSION => "1.1",
-                    // The console's surface scale. Games look for the name by substring, with the
-                    // trailing space as the delimiter — that is how the string appears in their
-                    // binary.
-                    // Games look for the name by substring, with the trailing space as the
-                    // delimiter — that is how the string appears in their binary.
+                    // The console's surface scale and rotation. Games look for the names by
+                    // substring, with the trailing space as the delimiter — that is how the
+                    // string appears in their binary.
                     // `get_color_buffer` was added because the Z-Wheel looks for it before asking
                     // for the function pointer: the literal is at `0x43a5c` in `tectoy.mod`.
+                    //
+                    // `surface_rotate` is the same kind of contract for Doom's PrBoom port. Its
+                    // SDK wrapper (`GLES_ext.c`) resolves the rotate function pointers through
+                    // its own table and **nulls them when the extension is absent from this
+                    // string**, before ever asking the driver through `GetProcAddress`. The
+                    // interface behind them (`IEGLSurfaceManip`) already answers success.
                     gles::EGL_EXTENSIONS => {
-                        "EGL_QUALCOMM_surface_scale EGL_QUALCOMM_get_color_buffer "
+                        "EGL_QUALCOMM_surface_scale EGL_QUALCOMM_surface_rotate \
+                         EGL_QUALCOMM_get_color_buffer "
                     }
                     _ => {
                         self.egl_error = gles::EGL_BAD_ATTRIBUTE;
@@ -150,7 +155,18 @@ impl<C: CpuBackend> Machine<C> {
             // slot, and that is how every API call gets here. So it is enough to find the method
             // by name, dropping the leading `gl` that OpenGL uses and the vtable does not.
             "GetProcAddress" => {
-                let name = self.cpu.read_cstring(a[0], MAX_STRING);
+                let raw_name = self.cpu.read_cstring(a[0], MAX_STRING);
+                // Doom's PrBoom resolves the surface-rotation pair that shares
+                // `EGL_QUALCOMM_surface_scale`'s no-op path. `zeebx-core` 0.1.4 does not list
+                // those two names in `EGL_LEGACY` yet, but the existing scale-enable slot has
+                // the same contract here: accept the call and report success. Keep the alias
+                // until the names live in the core table.
+                let name = match raw_name.as_str() {
+                    "eglSurfaceRotateEnableQUALCOMM" | "eglSetSurfaceRotateQUALCOMM" => {
+                        "eglSurfaceScaleEnableQUALCOMM".to_string()
+                    }
+                    _ => raw_name,
+                };
                 // The search covers the whole table, not just the real vtable's slots: the
                 // extension functions sit at its end and this is the only way the game reaches
                 // them. **A `gl*` name also searches the old table, `IGL`**, for the same reason as
