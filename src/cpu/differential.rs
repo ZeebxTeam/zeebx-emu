@@ -193,7 +193,7 @@ fn run(cpu: &mut dyn CpuBackend, case: &Case) -> Outcome {
         cpu.write_reg(*reg, value);
     }
     cpu.set_cpsr(USER_MODE | case.flags);
-    let stop = cpu.run(case.pc, 16).unwrap();
+    let stop = cpu.run(case.pc, 64).unwrap();
     let mut data = vec![0; DATA_LEN];
     cpu.read_mem(DATA, &mut data).unwrap();
     let mut stack = vec![0; STACK_LEN];
@@ -410,4 +410,78 @@ fn thumb_instructions_agree_with_dynarmic() {
     let text = report("Thumb", &findings);
     eprintln!("{text}");
     assert!(findings.is_empty(), "{text}");
+}
+
+/// Thumb BL and BLX with the prefix at both alignments, against Dynarmic. The random Thumb test
+/// leaves the branches out; this is the one that found the BL landing two bytes early when its
+/// prefix sat at an address ending in 2.
+#[test]
+fn thumb_bl_and_blx_land_where_dynarmic_does() {
+    let mem = memory();
+    let mut interp = Interpreter::new().unwrap();
+    interp.reset(&mem).unwrap();
+    let mut jit = DynarmicCpu::new().unwrap();
+    jit.reset(&mem).unwrap();
+    let mut failures = Vec::new();
+    for start in [0u32, 2] {
+        for exchange in [false, true] {
+            for slot in 0..12u32 {
+                let mut code = vec![0u8; 0x100];
+                let put16 = |code: &mut Vec<u8>, at: u32, h: u16| {
+                    code[at as usize..at as usize + 2].copy_from_slice(&h.to_le_bytes());
+                };
+                // Exit at 0x40: ldr r7, [pc, #0]; bx r7; .word RETURN_MAGIC
+                put16(&mut code, 0x40, 0x4f00);
+                put16(&mut code, 0x42, 0x4738);
+                code[0x44..0x48].copy_from_slice(&RETURN_MAGIC.to_le_bytes());
+                if start == 2 {
+                    put16(&mut code, 0, 0x46c0); // nop
+                }
+                // The target area counts where it was entered: Thumb `adds r0, #1` from 0x60
+                // up, then `bx lr`; ARM `add r0, r0, #1` from 0xa0 up, then `bx lr`.
+                for i in 0..16u32 {
+                    put16(&mut code, 0x60 + 2 * i, 0x3001);
+                }
+                put16(&mut code, 0x80, 0x4770);
+                for i in 0..8u32 {
+                    let at = (0xa0 + 4 * i) as usize;
+                    code[at..at + 4].copy_from_slice(&0xe280_0001u32.to_le_bytes());
+                }
+                code[0xc0..0xc4].copy_from_slice(&0xe12f_ff1eu32.to_le_bytes());
+                let target = if exchange { 0xa0 + 2 * slot } else { 0x60 + 2 * slot };
+                let offset = target.wrapping_sub(start + 4);
+                let hi = 0xf000 | ((offset >> 12) & 0x7ff) as u16;
+                let lo_bits = ((offset >> 1) & 0x7ff) as u16;
+                let lo = if exchange { 0xe800 | lo_bits } else { 0xf800 | lo_bits };
+                if exchange && lo & 1 != 0 {
+                    continue; // BLX with bit 0 set is UNDEFINED
+                }
+                put16(&mut code, start, hi);
+                put16(&mut code, start + 2, lo);
+                // After the call: b 0x40.
+                let after = start + 4;
+                let b = 0xe000 | (((0x40 - (after + 4)) >> 1) & 0x7ff) as u16;
+                put16(&mut code, after, b);
+                let case = Case {
+                    code,
+                    pc: CODE | 1,
+                    regs: [0; 15],
+                    flags: 0,
+                    data: vec![0; DATA_LEN],
+                    stack: vec![0; STACK_LEN],
+                };
+                let mut regs = case.regs;
+                regs[13] = STACK_MIDDLE;
+                let case = Case { regs, ..case };
+                let (a, b) = (run(&mut interp, &case), run(&mut jit, &case));
+                if a.stop != b.stop || a.regs[0] != b.regs[0] {
+                    failures.push(format!(
+                        "start {start} blx {exchange} target {target:#x}: interp {:?} r0={} jit {:?} r0={}",
+                        a.stop, a.regs[0], b.stop, b.regs[0]
+                    ));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -1621,8 +1621,12 @@ impl Interpreter {
         let imm = u32::from(instr & 0x7FF);
         match prefix {
             0b11110 => {
-                // Bit 1 goes away: the pair takes two halfwords and the offset is in words.
-                let base = pc.wrapping_add(4) & !2;
+                // The base is the prefix's address plus 4, **not aligned**: only BLX aligns, and
+                // it does so on the target, in its own suffix below. Clearing bit 1 here put every
+                // BL whose prefix sits at an address ending in 2 two bytes early. Usually that
+                // fell on padding before the function and went unnoticed; in Resident Evil 4 it
+                // fell on the `bx r6` before the `bx r7` it called, and r6 held 32.
+                let base = pc.wrapping_add(4);
                 self.r[14] = base.wrapping_add(sext(imm, 11) << 12);
                 Ok(false)
             }
