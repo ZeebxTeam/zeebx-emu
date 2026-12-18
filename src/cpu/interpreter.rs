@@ -426,23 +426,21 @@ impl Interpreter {
         Err(StopReason::Exception { pc })
     }
 
+    /// QADD, QSUB, QDADD, QDSUB: Rd = sat(Rm ± Rn), the D forms first doubling Rn (with its own
+    /// saturation, which already sets Q).
     fn arm_qadd(&mut self, instr: u32, pc: u32) -> Result<bool, StopReason> {
-        let rn = self.reg_value((instr >> 16) & 0xF, pc, 0) as i32 as i64;
-        let rm = self.reg_value(instr & 0xF, pc, 0) as i32 as i64;
+        let rn = i64::from(self.reg_value((instr >> 16) & 0xF, pc, 0) as i32);
+        let rm = i64::from(self.reg_value(instr & 0xF, pc, 0) as i32);
         let op = (instr >> 21) & 3;
-        let (doubled, sat1) = if op & 2 != 0 {
-            sat_i32(rm.saturating_mul(2))
+        let (operand, sat1) = if op & 2 != 0 {
+            sat_i32(rn * 2)
         } else {
-            (rm, false)
+            (rn, false)
         };
-        // The saturated doubling already sets Q, even if the following sum fits.
         if sat1 {
             self.set_q();
         }
-        let sum = match op {
-            0 | 2 => rn + doubled,
-            _ => rn - doubled,
-        };
+        let sum = if op & 1 == 0 { rm + operand } else { rm - operand };
         let (value, sat2) = sat_i32(sum);
         if sat2 {
             self.set_q();
@@ -450,43 +448,47 @@ impl Interpreter {
         self.set_rd((instr >> 12) & 0xF, value as u32, pc)
     }
 
+    /// SMLAxy, SMLAWy/SMULWy, SMLALxy and SMULxy. Unlike the plain multiplies, Rd is in bits
+    /// 19–16 and the accumulator in bits 15–12 (for SMLALxy: RdHi and RdLo).
     fn arm_dsp_mul(&mut self, instr: u32, pc: u32) -> Result<bool, StopReason> {
-        let rd = (instr >> 12) & 0xF;
-        let rn = self.reg_value((instr >> 16) & 0xF, pc, 0);
+        let rd = (instr >> 16) & 0xF;
+        let ra = (instr >> 12) & 0xF;
         let rs = self.reg_value((instr >> 8) & 0xF, pc, 0);
         let rm = self.reg_value(instr & 0xF, pc, 0);
         let x = (instr >> 5) & 1 != 0;
         let y = (instr >> 6) & 1 != 0;
-        // Bits 22–21 separate the forms; bit 5 (x) separates SMULW from SMLAW within the same one.
-        let product: i64 = match (instr >> 21) & 3 {
-            // SMLAxy: accumulates the product of the halves into Rn.
-            0 => {
-                let (sum, sat) =
-                    sat_i32(halfword(rm, x) as i64 * halfword(rs, y) as i64 + rn as i32 as i64);
-                if sat {
-                    self.set_q();
-                }
-                sum
+        // The 32-bit accumulating forms wrap and set Q when the sum overflows: they do not clamp.
+        let accumulate = |cpu: &mut Self, product: i64| {
+            let sum = product + i64::from(cpu.reg_value(ra, pc, 0) as i32);
+            if sum != i64::from(sum as i32) {
+                cpu.set_q();
             }
-            // SMLAWy (x = 0) accumulates; SMULWy (x = 1) does not. SMULW's Rn field is zero in
-            // the encoding, but that names r0 — it must not enter the sum.
-            1 => {
-                let p = ((rm as i32 as i64) * halfword(rs, y) as i64) >> 16;
-                if x {
-                    p
-                } else {
-                    let (sum, sat) = sat_i32(p + rn as i32 as i64);
-                    if sat {
-                        self.set_q();
-                    }
-                    sum
-                }
-            }
-            // SMULxy: only the product, no accumulator and no flag.
-            3 => halfword(rm, x) as i64 * halfword(rs, y) as i64,
-            _ => return Err(StopReason::Exception { pc }),
+            sum as u32
         };
-        self.set_rd(rd, product as u32, pc)
+        let value = match (instr >> 21) & 3 {
+            0 => accumulate(
+                self,
+                i64::from(halfword(rm, x)) * i64::from(halfword(rs, y)),
+            ),
+            // SMLAWy (x = 0) accumulates; SMULWy (x = 1) does not.
+            1 => {
+                let p = (i64::from(rm as i32) * i64::from(halfword(rs, y))) >> 16;
+                if x { p as u32 } else { accumulate(self, p) }
+            }
+            // SMLALxy: a 64-bit accumulator in RdHi:RdLo, wrapping, no flag.
+            2 => {
+                let lo = self.reg_value(ra, pc, 0);
+                let hi = self.reg_value(rd, pc, 0);
+                let acc = u64::from(lo) | (u64::from(hi) << 32);
+                let p = i64::from(halfword(rm, x)) * i64::from(halfword(rs, y));
+                let sum = acc.wrapping_add(p as u64);
+                let s1 = self.set_rd(ra, sum as u32, pc)?;
+                let s2 = self.set_rd(rd, (sum >> 32) as u32, pc)?;
+                return Ok(s1 || s2);
+            }
+            _ => (halfword(rm, x) * halfword(rs, y)) as u32,
+        };
+        self.set_rd(rd, value, pc)
     }
 
     fn msr(&mut self, field: u32, value: u32) {
@@ -785,6 +787,15 @@ impl Interpreter {
                 }
                 self.set_rd(rd, value, pc)?
             }
+            // UMAAL (ARMv6): RdHi:RdLo = Rm * Rs + RdLo + RdHi, which never overflows 64 bits.
+            0b0010 => {
+                let lo = self.reg_value(rn, pc, 0);
+                let hi = self.reg_value(rd, pc, 0);
+                let value = u64::from(rm) * u64::from(rs) + u64::from(lo) + u64::from(hi);
+                let s1 = self.set_rd(rn, value as u32, pc)?;
+                let s2 = self.set_rd(rd, (value >> 32) as u32, pc)?;
+                s1 || s2
+            }
             0b0100 | 0b0101 | 0b0110 | 0b0111 => {
                 let signed = op & 0b0010 != 0;
                 let accumulate = op & 1 != 0;
@@ -899,6 +910,55 @@ impl Interpreter {
             };
             return self.set_rd(rd, value, pc);
         }
+        if matches!(head, 0x68 | 0x6C) && instr & 0x3F0 == 0x070 {
+            return self.arm_extend16(instr, pc, head == 0x68);
+        }
+        if matches!(head, 0x61 | 0x62 | 0x63 | 0x65 | 0x66 | 0x67) && instr & 0xF10 == 0xF10 {
+            return self.arm_parallel(instr, pc);
+        }
+        if head == 0x68 && instr & 0xFF0 == 0xFB0 {
+            // SEL: each byte from Rn where its GE flag is set, otherwise from Rm.
+            let n = self.reg_value(rn, pc, 0);
+            let mask = (0..4)
+                .filter(|i| self.cpsr & (1 << (16 + i)) != 0)
+                .fold(0u32, |m, i| m | (0xFF << (8 * i)));
+            return self.set_rd(rd, (n & mask) | (rm & !mask), pc);
+        }
+        if head == 0x68 && instr & 0x30 == 0x10 {
+            // PKHBT (bit 6 clear) and PKHTB (bit 6 set).
+            let n = self.reg_value(rn, pc, 0);
+            let imm = (instr >> 7) & 0x1F;
+            let value = if instr & 0x40 == 0 {
+                (n & 0xFFFF) | (rm << imm & 0xFFFF_0000)
+            } else {
+                let q = if imm == 0 { 31 } else { imm };
+                (n & 0xFFFF_0000) | (((rm as i32) >> q) as u32 & 0xFFFF)
+            };
+            return self.set_rd(rd, value, pc);
+        }
+        if matches!(head, 0x70 | 0x74 | 0x75 | 0x78) {
+            return self.arm_media_mul(instr, pc);
+        }
+        // SSAT16 / USAT16: each halfword of Rm saturated on its own.
+        if matches!(head, 0x6A | 0x6E) && instr & 0xFF0 == 0xF30 {
+            let signed = head == 0x6A;
+            let sat_imm = (instr >> 16) & 0xF;
+            let (min, max) = if signed {
+                (-(1i32 << sat_imm), (1i32 << sat_imm) - 1)
+            } else {
+                (0, (1i32 << sat_imm) - 1)
+            };
+            let mut value = 0u32;
+            for i in 0..2 {
+                let h = halfword(rm, i == 1);
+                let clamped = h.clamp(min, max);
+                if clamped != h {
+                    self.set_q();
+                }
+                value |= (clamped as u32 & 0xFFFF) << (16 * i);
+            }
+            return self.set_rd(rd, value, pc);
+        }
         // SSAT is 0110101x, USAT is 0110111x. The leftover bit is the saturation immediate, and
         // bits 5–4 = 01 separate this from the extension, which already returned above.
         if matches!(head & 0xFE, 0x6A | 0x6E) && instr & 0x30 == 0x10 {
@@ -907,19 +967,169 @@ impl Interpreter {
         Err(StopReason::Exception { pc })
     }
 
+    /// SXTB16/SXTAB16 and UXTB16/UXTAB16: bytes 0 and 2 of the rotated Rm, extended to two
+    /// halfwords and, unless Rn is the PC, added to the halves of Rn.
+    fn arm_extend16(&mut self, instr: u32, pc: u32, signed: bool) -> Result<bool, StopReason> {
+        let rd = (instr >> 12) & 0xF;
+        let rn = (instr >> 16) & 0xF;
+        let rotated = self
+            .reg_value(instr & 0xF, pc, 0)
+            .rotate_right(((instr >> 10) & 3) * 8);
+        let ext = |b: u32| {
+            if signed {
+                b as u8 as i8 as i16 as u16 as u32
+            } else {
+                b & 0xFF
+            }
+        };
+        let (mut lo, mut hi) = (ext(rotated), ext(rotated >> 16));
+        if rn != 15 {
+            let n = self.reg_value(rn, pc, 0);
+            lo = lo.wrapping_add(n) & 0xFFFF;
+            hi = hi.wrapping_add(n >> 16) & 0xFFFF;
+        }
+        self.set_rd(rd, lo | (hi << 16), pc)
+    }
+
+    /// The ARMv6 parallel additions and subtractions: SADD16, QSUB8, UHASX and the rest.
+    /// Bits 22–20 pick the kind (signed or unsigned; modular, saturating or halving), bits 7–5
+    /// the operation. Only the modular forms write the GE flags.
+    fn arm_parallel(&mut self, instr: u32, pc: u32) -> Result<bool, StopReason> {
+        let kind = (instr >> 20) & 7;
+        let signed = kind < 4;
+        let a = self.reg_value((instr >> 16) & 0xF, pc, 0);
+        let b = self.reg_value(instr & 0xF, pc, 0);
+        let lane = |v: u32, i: u32, width: u32| -> i64 {
+            let raw = (v >> (i * width)) & ((1 << width) - 1);
+            if signed {
+                let shift = 32 - width;
+                i64::from(((raw << shift) as i32) >> shift)
+            } else {
+                i64::from(raw)
+            }
+        };
+        // (width, [(a lane, b lane, add)]) for each lane of the result.
+        let (width, ops): (u32, &[(u32, u32, bool)]) = match (instr >> 5) & 7 {
+            0 => (16, &[(0, 0, true), (1, 1, true)]),
+            1 => (16, &[(0, 1, false), (1, 0, true)]),
+            2 => (16, &[(0, 1, true), (1, 0, false)]),
+            3 => (16, &[(0, 0, false), (1, 1, false)]),
+            4 => (8, &[(0, 0, true), (1, 1, true), (2, 2, true), (3, 3, true)]),
+            7 => (
+                8,
+                &[(0, 0, false), (1, 1, false), (2, 2, false), (3, 3, false)],
+            ),
+            _ => return Err(StopReason::Exception { pc }),
+        };
+        let mut value = 0u32;
+        let mut ge = 0u32;
+        let ge_bits = if width == 16 { 0b11 } else { 0b1 };
+        for (i, &(ia, ib, add)) in ops.iter().enumerate() {
+            let (x, y) = (lane(a, ia, width), lane(b, ib, width));
+            let r = if add { x + y } else { x - y };
+            let out = match kind & 3 {
+                1 => {
+                    let set = if signed || !add {
+                        r >= 0
+                    } else {
+                        r >= 1 << width
+                    };
+                    if set {
+                        ge |= ge_bits << (i as u32 * (width / 8));
+                    }
+                    r
+                }
+                2 if signed => r.clamp(-(1 << (width - 1)), (1 << (width - 1)) - 1),
+                2 => r.clamp(0, (1 << width) - 1),
+                _ => r >> 1,
+            };
+            value |= ((out as u32) & ((1 << width) - 1)) << (i as u32 * width);
+        }
+        if kind & 3 == 1 {
+            self.cpsr = (self.cpsr & !0x000F_0000) | (ge << 16);
+        }
+        self.set_rd((instr >> 12) & 0xF, value, pc)
+    }
+
+    /// The ARMv6 media multiplies: SMLAD/SMUAD and SMLSD/SMUSD (0x70), SMLALD/SMLSLD (0x74),
+    /// SMMLA/SMMUL/SMMLS (0x75) and USADA8/USAD8 (0x78). Rd is in bits 19–16, the accumulator
+    /// in bits 15–12 (15: none), Rm in bits 11–8 and Rn in bits 3–0.
+    fn arm_media_mul(&mut self, instr: u32, pc: u32) -> Result<bool, StopReason> {
+        let head = (instr >> 20) & 0xFF;
+        let op = (instr >> 4) & 0xF;
+        let rd = (instr >> 16) & 0xF;
+        let ra = (instr >> 12) & 0xF;
+        let m = self.reg_value((instr >> 8) & 0xF, pc, 0);
+        let n = self.reg_value(instr & 0xF, pc, 0);
+        // The X forms swap the halves of Rm before the two products.
+        let dual = |sub: bool, swap: bool| -> i64 {
+            let m = if swap { m.rotate_right(16) } else { m };
+            let p1 = i64::from(halfword(n, false)) * i64::from(halfword(m, false));
+            let p2 = i64::from(halfword(n, true)) * i64::from(halfword(m, true));
+            if sub { p1 - p2 } else { p1 + p2 }
+        };
+        match (head, op) {
+            (0x70, 0b0001 | 0b0011 | 0b0101 | 0b0111) => {
+                let mut sum = dual(op & 4 != 0, op & 2 != 0);
+                if ra != 15 {
+                    sum += i64::from(self.reg_value(ra, pc, 0) as i32);
+                }
+                if sum != i64::from(sum as i32) {
+                    self.set_q();
+                }
+                self.set_rd(rd, sum as u32, pc)
+            }
+            (0x74, 0b0001 | 0b0011 | 0b0101 | 0b0111) => {
+                let lo = self.reg_value(ra, pc, 0);
+                let hi = self.reg_value(rd, pc, 0);
+                let acc = u64::from(lo) | (u64::from(hi) << 32);
+                let sum = acc.wrapping_add(dual(op & 4 != 0, op & 2 != 0) as u64);
+                let s1 = self.set_rd(ra, sum as u32, pc)?;
+                let s2 = self.set_rd(rd, (sum >> 32) as u32, pc)?;
+                Ok(s1 || s2)
+            }
+            (0x75, 0b0001 | 0b0011 | 0b1101 | 0b1111) => {
+                let product = i64::from(n as i32) * i64::from(m as i32);
+                let round = if op & 2 != 0 { 0x8000_0000 } else { 0 };
+                let acc = if op & 8 == 0 && ra == 15 {
+                    0
+                } else {
+                    (self.reg_value(ra, pc, 0) as u64) << 32
+                };
+                let total = if op & 8 == 0 {
+                    acc.wrapping_add(product as u64)
+                } else {
+                    acc.wrapping_sub(product as u64)
+                };
+                self.set_rd(rd, (total.wrapping_add(round) >> 32) as u32, pc)
+            }
+            (0x78, 0b0001) => {
+                let mut sum = (0..4)
+                    .map(|i| ((n >> (8 * i)) & 0xFF).abs_diff((m >> (8 * i)) & 0xFF))
+                    .sum::<u32>();
+                if ra != 15 {
+                    sum = sum.wrapping_add(self.reg_value(ra, pc, 0));
+                }
+                self.set_rd(rd, sum, pc)
+            }
+            _ => Err(StopReason::Exception { pc }),
+        }
+    }
+
     fn arm_sat(&mut self, instr: u32, pc: u32, signed: bool) -> Result<bool, StopReason> {
         let rd = (instr >> 12) & 0xF;
         let rn = self.reg_value(instr & 0xF, pc, 0);
         let sat_imm = (instr >> 16) & 0x1F;
         let sh = (instr >> 6) & 1;
         let imm5 = (instr >> 7) & 0x1F;
-        let mut value = rn as i32 as i64;
-        if sh == 0 {
-            value <<= imm5;
+        // The shift is the 32-bit operand shift: a left shift drops the bits that leave the
+        // register before the saturation looks at the value.
+        let value = if sh == 0 {
+            i64::from((rn << imm5) as i32)
         } else {
             let q = if imm5 == 0 { 32 } else { imm5 };
-            value >>= q;
-        }
+            i64::from(rn as i32) >> q
+        };
         let (output, sat) = if signed {
             let bits = sat_imm + 1;
             let max = (1i64 << (bits - 1)) - 1;
@@ -1411,8 +1621,12 @@ impl Interpreter {
         let imm = u32::from(instr & 0x7FF);
         match prefix {
             0b11110 => {
-                // Bit 1 goes away: the pair takes two halfwords and the offset is in words.
-                let base = pc.wrapping_add(4) & !2;
+                // The base is the prefix's address plus 4, **not aligned**: only BLX aligns, and
+                // it does so on the target, in its own suffix below. Clearing bit 1 here put every
+                // BL whose prefix sits at an address ending in 2 two bytes early. Usually that
+                // fell on padding before the function and went unnoticed; in Resident Evil 4 it
+                // fell on the `bx r6` before the `bx r7` it called, and r6 held 32.
+                let base = pc.wrapping_add(4);
                 self.r[14] = base.wrapping_add(sext(imm, 11) << 12);
                 Ok(false)
             }
