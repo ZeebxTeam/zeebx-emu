@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::input::bindings::{Device, Controls, Source};
+use crate::input::bindings::{Controls, Device, Source};
 use crate::input::gamepads::Gamepads;
 use crate::input::real_boomerang::{RealBoomerangState, RealBoomerangs};
 use crate::input::sensors::{SensorState, Sensors};
@@ -46,7 +46,9 @@ impl PortSensor {
             Self::RealBoomerang(_) => ("controls.boomerang.sensor_waiting", "Real Boomerang"),
             Self::Wiimote(w) if w.with_accelerometer => ("controls.boomerang.sensor", "Wii Remote"),
             Self::Wiimote(_) => ("controls.boomerang.sensor_waiting", "Wii Remote"),
-            Self::Controller(s) if s.permission_denied => ("controls.boomerang.sensor_denied", s.name.as_str()),
+            Self::Controller(s) if s.permission_denied => {
+                ("controls.boomerang.sensor_denied", s.name.as_str())
+            }
             Self::Controller(s) if s.has_reading => ("controls.boomerang.sensor", s.name.as_str()),
             Self::Controller(s) => ("controls.boomerang.sensor_waiting", s.name.as_str()),
             Self::NoSensor(name) => ("controls.boomerang.no_sensor", name.as_str()),
@@ -227,26 +229,6 @@ impl DesktopInput {
                 }
             }
         }
-        // A real Boomerang with no chosen controller uses the same physical
-        // mapping as the Boomerang's own buttons: 1/2, HOME and the D-pad.
-        if let (None, Some(boomerang)) = (device, real_boomerang) {
-            const BOOMERANG_MAP: [(&str, &str); 7] = [
-                ("up", "up"),
-                ("down", "down"),
-                ("left", "left"),
-                ("right", "right"),
-                ("1", "b1"),
-                ("2", "b2"),
-                ("home", "back"),
-            ];
-            for (theirs, ours) in BOOMERANG_MAP {
-                if boomerang.pressed(theirs)
-                    && let Some(index) = Pad::button_by_name(ours)
-                {
-                    pad.press(index, true);
-                }
-            }
-        }
         pad
     }
 
@@ -255,11 +237,6 @@ impl DesktopInput {
     /// second. With another controller chosen, none.
     pub fn port_wiimote(&self, controls: &Controls, port: usize) -> Option<WiimoteState> {
         let player = controls.player(port)?;
-        // A real Boomerang takes precedence on a Boomerang port when it is
-        // connected; do not feed the same port from a Wii Remote as well.
-        if self.port_real_boomerang(controls, port).is_some() {
-            return None;
-        }
         if let Some(chosen) = player.device.as_deref() {
             return self.wiimotes.state(Wiimotes::index_of_name(chosen)?);
         }
@@ -275,36 +252,19 @@ impl DesktopInput {
         self.wiimotes.state(order)
     }
 
-    /// A real Boomerang receiver: the one chosen in the controller list, or,
-    /// on a Boomerang port with no chosen controller, the first receiver for
-    /// the first Boomerang and the second for the second.
+    /// A real Boomerang receiver: the one chosen in the controller list or by
+    /// the "Real Boomerang mode" checkbox. Nothing is auto-selected; that
+    /// keeps the checkbox authoritative and leaves the Wii Remote fallback
+    /// untouched when it is off.
     pub fn port_real_boomerang(
         &self,
         controls: &Controls,
         port: usize,
     ) -> Option<RealBoomerangState> {
         let player = controls.player(port)?;
-        if let Some(chosen) = player.device.as_deref() {
-            let index = RealBoomerangs::index_of_name(chosen)?;
-            return self.real_boomerangs.state(index);
-        }
-        if player.device_kind != Device::Boomerang {
-            return None;
-        }
-        let boomerangs: Vec<usize> = controls
-            .enabled_players()
-            .filter(|(_, player)| player.device_kind == Device::Boomerang)
-            .map(|(index, _)| index)
-            .collect();
-        let order = boomerangs.iter().position(|&p| p == port)?;
-        let state = self.real_boomerangs.state(order)?;
-        // An unreadable receiver must not steal a Boomerang port from a
-        // working Wii Remote. Choosing it explicitly still returns the
-        // denied state so the interface can offer the udev rule.
-        if state.permission_denied {
-            return None;
-        }
-        Some(state)
+        let chosen = player.device.as_deref()?;
+        let index = RealBoomerangs::index_of_name(chosen)?;
+        self.real_boomerangs.state(index)
     }
 
     /// The motion sensor that feeds a port's Boomerang.
@@ -389,10 +349,19 @@ mod tests {
     #[test]
     fn the_arrow_triggers_the_mapping_in_both_spellings() {
         let pressed = HashSet::from([canonical_key_name("ArrowUp")]);
-        assert!(key_pressed(&Source::key("ArrowUp"), &pressed), "the factory one");
-        assert!(key_pressed(&Source::key("Up"), &pressed), "the captured one");
+        assert!(
+            key_pressed(&Source::key("ArrowUp"), &pressed),
+            "the factory one"
+        );
+        assert!(
+            key_pressed(&Source::key("Up"), &pressed),
+            "the captured one"
+        );
         assert!(!key_pressed(&Source::key("ArrowDown"), &pressed));
-        assert!(!key_pressed(&Source::button("DPadUp"), &pressed), "a button is not a key");
+        assert!(
+            !key_pressed(&Source::button("DPadUp"), &pressed),
+            "a button is not a key"
+        );
     }
 
     /// A non-egui layout key such as cedilla on an ABNT2 keyboard maps by its lowercase

@@ -725,6 +725,22 @@ ApplicationWindow {
                                 keyId: "movimento.aviso_de_calibracao"
                                 label: "calibration.toast.setting"
                             }
+                            CheckBox {
+                                Layout.alignment: Qt.AlignHCenter
+                                focusPolicy: Qt.NoFocus
+                                text: window.tr("controls.boomerang.real_mode")
+                                checked: window.dependsOn([controlsTab.tick], cfg.realBoomerangMode())
+                                enabled: window.dependsOn([controlsTab.tick],
+                                                          cfg.realBoomerangAvailable() || cfg.realBoomerangMode())
+                                onToggled: cfg.setRealBoomerangMode(checked)
+                            }
+                            Hint {
+                                Layout.fillWidth: true
+                                visible: window.dependsOn([controlsTab.tick],
+                                                          !cfg.realBoomerangAvailable() && !cfg.realBoomerangMode())
+                                horizontalAlignment: Text.AlignHCenter
+                                text: window.tr("controls.boomerang.real_mode_missing")
+                            }
                             Item {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 360

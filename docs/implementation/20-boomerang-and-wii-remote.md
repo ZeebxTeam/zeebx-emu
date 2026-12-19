@@ -172,8 +172,9 @@ SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_ACCELEROMETER}=="1", TAG+="ua
 SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="15a2", ATTRS{idProduct}=="0003", TAG+="uaccess"
 ```
 
-With no controller chosen, the real Boomerang receiver comes first when it is readable; otherwise
-the first Wii Remote goes to the first Boomerang.
+With no controller chosen, the first Wii Remote goes to the first Boomerang. A real receiver is
+used only when Real Boomerang mode is checked (or `Real Boomerang N` is chosen from the controller
+list).
 
 ### The Wii Remote is a mappable controller
 
@@ -182,7 +183,7 @@ keyboard mapping — as a Z-Pad it only had the d-pad and two buttons. Now the b
 like gilrs's (`WiiUp`, `WiiA`, `Wii1`, `WiiPlus`, `WiiHome`…), capturable on the controls screen,
 and choosing it brings the typical mapping: d-pad on the d-pad, 1 and A on button 1, 2 and B on
 button 2, minus and plus on buttons 3 and 4, HOME on HOME. Whoever had already chosen it gets that
-mapping the first time the emulator opens. The fixed table remained for the Wii Remote and the real Boomerang with no controller chosen.
+mapping the first time the emulator opens. The fixed table remained for the Wii Remote with no controller chosen.
 
 ## 7. Tools
 
@@ -210,11 +211,14 @@ is the inverted button byte, bytes 4–6 are player/type metadata and the counte
 the generic HID hat and 12 buttons. The real Boomerang's X/Y/Z are already in the emulator's
 Boomerang frame of reference (X = length, Z = face normal), so they pass straight through; the
 buttons map to `Boomerang1`, `Boomerang2`, `BoomerangHome` and the D-pad. In the controls screen
-the receiver appears as `Real Boomerang 1`; on a port whose console device is `Boomerang` it is
-also used automatically when it is connected and no controller is chosen.
+the receiver appears as `Real Boomerang 1`. On a port whose console device is `Boomerang`, the
+`Real Boomerang mode` checkbox selects the first receiver (preferring a readable one) and
+unchecking it returns the port to keyboard only; choosing `Real Boomerang 1` in the controller list
+does the same.
 
 The hidraw node is normally `0600 root:root`. The "Unlock the sensor" action writes both the
 accelerometer evdev rule and the hidraw rule for `15a2:0003`; until it is applied,
-`PortSensor::describe` and `zeebx controls` show the permission warning and the rule. An
-unreadable receiver is skipped by automatic selection so a Wii Remote can still drive the port;
-choosing `Real Boomerang 1` explicitly shows the permission warning.
+`PortSensor::describe` and `zeebx controls` show the permission warning and the rule. The
+`Real Boomerang mode` checkbox is enabled whenever a receiver is detected, including one whose
+hidraw lacks permission: selecting it surfaces the warning and the unlock action, so an unreadable
+receiver no longer hides the way to fix permissions.
