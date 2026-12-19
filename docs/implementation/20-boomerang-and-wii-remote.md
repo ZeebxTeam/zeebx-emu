@@ -183,8 +183,32 @@ controller chosen.
 ## 7. Tools
 
 - `zeebx wiimote [--seconds=N]` shows the controller live.
+- `zeebx boomerang [--seconds=N]` shows the real Boomerang receiver live.
 - `zeebx controls` lists each controller's sensor, with the acceleration or the permission
   warning.
 - `zeebx session <zip> --boomerang` puts a Boomerang on port 1; `--motion=ms:x:y:z,...` gives the
-  acceleration from each instant on, in g; `--wiimote` uses the connected Wii Remote.
+  acceleration from each instant on, in g; `--wiimote` uses the connected Wii Remote;
+  `--real-boomerang` uses the real receiver.
 - `zeebx run <zip> --ports=boomerang` to trace `IHID` with `--trace=HID`.
+
+## 8. The real receiver
+
+The Freescale/TecToy receiver (`15a2:0003`) is a HID device with a 10-byte input report. When
+it is first opened, it stays silent until the console's 7-byte activation output report is sent:
+`00 78 00 03 00 00 00` (the games' `Rumble(0x300, 0x7800)` values, little-endian). The descriptor
+has no numbered reports and the receiver has no OUT endpoint, so Linux's `hidraw` fallback treats
+the first byte of a write as the report number; the write has to be 8 bytes with a leading zero:
+`00 00 78 00 03 00 00 00`. Sending the 7 bytes directly makes the kernel emit `SET_REPORT` with
+report number `0x78`, and the receiver does not answer.
+
+After activation, bytes 0–2 are the accelerometer X/Y/Z (center `0x80`, about 60 units/g), byte 3
+is the inverted button byte, bytes 4–6 are player/type metadata and the counter, and bytes 8–9 are
+the generic HID hat and 12 buttons. The real Boomerang's X/Y/Z are already in the emulator's
+Boomerang frame of reference (X = length, Z = face normal), so they pass straight through; the
+buttons map to `Boomerang1`, `Boomerang2`, `BoomerangHome` and the D-pad. In the controls screen
+the receiver appears as `Real Boomerang 1`; on a port whose console device is `Boomerang` it is
+also used automatically when it is connected and no controller is chosen.
+
+The hidraw node is normally `0600 root:root`. The "Unlock the sensor" action writes both the
+accelerometer evdev rule and the hidraw rule for `15a2:0003`; until it is applied,
+`PortSensor::describe` and `zeebx controls` show the permission warning and the rule.

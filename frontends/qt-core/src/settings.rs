@@ -461,6 +461,7 @@ use cxx_qt_lib::{QList, QRectF, QString, QStringList, QVariant};
 use zeebx::egui::Key;
 use zeebx::input::bindings::{Device, AxisSource, CONFIGURABLE, MotionCalibration, Source};
 use zeebx::input::gamepads;
+use zeebx::input::real_boomerang::RealBoomerangs;
 use zeebx::input::sensors;
 use zeebx::input::wiimote::Wiimotes;
 use zeebx::input::{AXIS_RANGE, AXIS_NAMES, Pad};
@@ -1447,6 +1448,7 @@ impl qobject::SettingsModel {
     fn controller_names(emu_core: &emu_core::Core, port: usize) -> Vec<String> {
         let mut names = emu_core.host_input.gamepads.names();
         names.extend((0..emu_core.host_input.wiimotes.count()).map(Wiimotes::name));
+        names.extend((0..emu_core.host_input.real_boomerangs.count()).map(RealBoomerangs::name));
         let configured = emu_core.settings.controls.player(port).and_then(|j| j.device.clone());
         if let Some(configured) = configured.filter(|name| !names.contains(name)) {
             names.push(configured);
@@ -1951,10 +1953,17 @@ impl qobject::SettingsModel {
             let mut changed = false;
             if let Some(button) = &capturing {
                 let device = controls.player(port).and_then(|j| j.device.clone());
-                // The chosen Wii Remote answers through its own buttons; the others, through gilrs.
-                let origin = match emu_core.host_input.port_wiimote(controls, port) {
-                    Some(wiimote) if device.is_some() => wiimote.first_source(),
-                    _ => emu_core.host_input.gamepads.first_active(device.as_deref(), port),
+                // The chosen real Boomerang or Wii Remote answers through its
+                // own buttons; the others, through gilrs.
+                let origin = if let Some(boomerang) =
+                    emu_core.host_input.port_real_boomerang(controls, port)
+                {
+                    boomerang.first_source()
+                } else {
+                    match emu_core.host_input.port_wiimote(controls, port) {
+                        Some(wiimote) if device.is_some() => wiimote.first_source(),
+                        _ => emu_core.host_input.gamepads.first_active(device.as_deref(), port),
+                    }
                 };
                 // A shortcut's button does not become a Zeebo button, for the same reason as the
                 // key: in the game the shortcut wins. See [`Shortcuts::reserved`].

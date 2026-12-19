@@ -351,6 +351,11 @@ impl Player {
             Some(name) if crate::input::wiimote::Wiimotes::index_of_name(&name).is_some() => {
                 Self::with_wiimote(name)
             }
+            Some(name)
+                if crate::input::real_boomerang::RealBoomerangs::index_of_name(&name).is_some() =>
+            {
+                Self::with_real_boomerang(name)
+            }
             Some(name) => Self::with_gamepad(name),
             None => Self::default(),
         }
@@ -458,6 +463,29 @@ impl Player {
             ("back", "WiiHome"),
         ];
         for (button, source) in wiimote {
+            self.bind(button, Source::button(source));
+        }
+    }
+
+    /// The real Boomerang's typical mapping, added to the keyboard.
+    pub fn with_real_boomerang(device: String) -> Self {
+        let mut player = Self::default();
+        player.add_real_boomerang_buttons();
+        player.device = Some(device);
+        player
+    }
+
+    fn add_real_boomerang_buttons(&mut self) {
+        let boomerang: [(&str, &str); 7] = [
+            ("up", "BoomerangUp"),
+            ("down", "BoomerangDown"),
+            ("left", "BoomerangLeft"),
+            ("right", "BoomerangRight"),
+            ("b1", "Boomerang1"),
+            ("b2", "Boomerang2"),
+            ("back", "BoomerangHome"),
+        ];
+        for (button, source) in boomerang {
             self.bind(button, Source::button(source));
         }
     }
@@ -1293,6 +1321,17 @@ mod tests {
         assert!(player.buttons["back"].contains(&Source::button("WiiHome")));
         // The keyboard still works alongside it.
         assert!(player.buttons["b1"].contains(&Source::key("Z")));
+    }
+
+    #[test]
+    fn the_real_boomerang_is_a_mappable_controller() {
+        let name = crate::input::real_boomerang::RealBoomerangs::name(0);
+        let player = Player::default_for_controller(Some(name.clone()));
+        assert_eq!(player.device.as_deref(), Some(name.as_str()));
+        assert!(player.buttons["b1"].contains(&Source::button("Boomerang1")));
+        assert!(player.buttons["b2"].contains(&Source::button("Boomerang2")));
+        assert!(player.buttons["back"].contains(&Source::button("BoomerangHome")));
+        assert!(player.buttons["up"].contains(&Source::button("BoomerangUp")));
     }
 
     #[test]

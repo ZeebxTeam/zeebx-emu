@@ -23,6 +23,8 @@
 
 use std::sync::{Arc, Mutex};
 
+use crate::input::bindings::Source;
+
 /// USB vendor and product of the Freescale/TecToy Boomerang receiver.
 pub const VENDOR: u16 = 0x15A2;
 pub const PRODUCT: u16 = 0x0003;
@@ -70,7 +72,48 @@ impl Default for RealBoomerangState {
     }
 }
 
+/// The mapping source names of the physical buttons, in the same style as the
+/// Wii Remote's `WiiUp`, `Wii1`, etc.
+pub const SOURCES: [&str; 7] = [
+    "BoomerangUp",
+    "BoomerangDown",
+    "BoomerangLeft",
+    "BoomerangRight",
+    "Boomerang1",
+    "Boomerang2",
+    "BoomerangHome",
+];
+
+fn source_physical_name(source: &str) -> Option<&'static str> {
+    Some(match source {
+        "BoomerangUp" => "up",
+        "BoomerangDown" => "down",
+        "BoomerangLeft" => "left",
+        "BoomerangRight" => "right",
+        "Boomerang1" => "1",
+        "Boomerang2" => "2",
+        "BoomerangHome" => "home",
+        _ => return None,
+    })
+}
+
 impl RealBoomerangState {
+    /// Whether a source of the mapping is a button pressed on this controller.
+    pub fn source_active(&self, source: &Source) -> bool {
+        match source {
+            Source::Button { name } => source_physical_name(name).is_some_and(|n| self.pressed(n)),
+            _ => false,
+        }
+    }
+
+    /// The first pressed mappable button, for the controls screen to capture.
+    pub fn first_source(&self) -> Option<Source> {
+        SOURCES
+            .iter()
+            .find(|name| self.source_active(&Source::button(name)))
+            .map(|name| Source::button(name))
+    }
+
     /// Whether a named physical button is pressed.
     ///
     /// `1`..`12`, `home` (button 10), and the four cardinal directions follow
@@ -162,6 +205,24 @@ impl RealBoomerangs {
                 .spawn(move || linux::search(states));
         }
         boomerangs
+    }
+}
+
+/// The start of a receiver's name in the controller list.
+const PREFIX: &str = "Real Boomerang ";
+
+impl RealBoomerangs {
+    /// The name the `index`-th receiver appears under in the controller list.
+    pub fn name(index: usize) -> String {
+        format!("{PREFIX}{}", index + 1)
+    }
+
+    /// The index of a name given by [`RealBoomerangs::name`].
+    pub fn index_of_name(name: &str) -> Option<usize> {
+        name.strip_prefix(PREFIX)?
+            .parse::<usize>()
+            .ok()?
+            .checked_sub(1)
     }
 
     /// How many receivers were found (including nodes in `permission_denied`).
