@@ -8,8 +8,9 @@
 
 use std::collections::HashSet;
 
-use crate::input::bindings::{Device, Controls, Source};
+use crate::input::bindings::{Controls, Device, MotionCalibration, Source};
 use crate::input::gamepads::Gamepads;
+use crate::input::real_boomerang::{RealBoomerangState, RealBoomerangs};
 use crate::input::sensors::{SensorState, Sensors};
 use crate::input::wiimote::{WiimoteState, Wiimotes};
 use crate::input::{PORTS, Pad};
@@ -24,6 +25,7 @@ pub const AT_REST: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// Where a port's Boomerang motion comes from. See [`DesktopInput::port_sensor`].
 pub enum PortSensor {
+    RealBoomerang(RealBoomerangState),
     Wiimote(WiimoteState),
     Controller(SensorState),
     /// A chosen controller that has no motion sensor, by its name in the list.
@@ -35,9 +37,18 @@ impl PortSensor {
     /// What to say about the sensor, on the controls screen and in the calibration notice.
     pub fn describe(&self, catalog: &crate::ui::i18n::Catalog) -> String {
         let (key_id, name) = match self {
+            Self::RealBoomerang(b) if b.permission_denied => {
+                ("controls.boomerang.sensor_denied", "Real Boomerang")
+            }
+            Self::RealBoomerang(b) if b.with_accelerometer => {
+                ("controls.boomerang.sensor", "Real Boomerang")
+            }
+            Self::RealBoomerang(_) => ("controls.boomerang.sensor_waiting", "Real Boomerang"),
             Self::Wiimote(w) if w.with_accelerometer => ("controls.boomerang.sensor", "Wii Remote"),
             Self::Wiimote(_) => ("controls.boomerang.sensor_waiting", "Wii Remote"),
-            Self::Controller(s) if s.permission_denied => ("controls.boomerang.sensor_denied", s.name.as_str()),
+            Self::Controller(s) if s.permission_denied => {
+                ("controls.boomerang.sensor_denied", s.name.as_str())
+            }
             Self::Controller(s) if s.has_reading => ("controls.boomerang.sensor", s.name.as_str()),
             Self::Controller(s) => ("controls.boomerang.sensor_waiting", s.name.as_str()),
             Self::NoSensor(name) => ("controls.boomerang.no_sensor", name.as_str()),
@@ -49,6 +60,7 @@ impl PortSensor {
     /// The measured acceleration, once the sensor has sent any.
     pub fn acceleration(&self) -> Option<[f32; 3]> {
         match self {
+            Self::RealBoomerang(b) if b.with_accelerometer => Some(b.acceleration),
             Self::Wiimote(wiimote) if wiimote.with_accelerometer => Some(wiimote.acceleration),
             Self::Controller(sensor) if sensor.has_reading => Some(sensor.acceleration),
             _ => None,
@@ -92,6 +104,8 @@ pub fn key_pressed(source: &Source, key_events: &HashSet<String>) -> bool {
 pub struct DesktopInput {
     /// The real controllers connected to the computer.
     pub gamepads: Gamepads,
+    /// The real Boomerang receiver (`15a2:0003`), read through hidraw.
+    pub real_boomerangs: RealBoomerangs,
     /// The Wii Remotes: controllers mappable like the others, with their accelerometer.
     pub wiimotes: Wiimotes,
     /// The motion sensors of the other controllers, which feed the port's Boomerang.
@@ -102,6 +116,7 @@ impl DesktopInput {
     pub fn start() -> Self {
         Self {
             gamepads: Gamepads::default(),
+            real_boomerangs: RealBoomerangs::start(),
             wiimotes: Wiimotes::start(),
             sensors: Sensors::start(),
         }
@@ -136,6 +151,7 @@ impl DesktopInput {
             };
             let device = player.device.as_deref();
             let wiimote = self.port_wiimote(controls, port);
+            let real_boomerang = self.port_real_boomerang(controls, port);
             player
                 .sources(crate::speed::turbo::TURBO_BUTTON)
                 .iter()
@@ -143,6 +159,9 @@ impl DesktopInput {
                     key_pressed(source, key_events)
                         || self.gamepads.is_active(device, port, source)
                         || wiimote.is_some_and(|w| w.source_active(source))
+                        || real_boomerang
+                            .as_ref()
+                            .is_some_and(|b| b.source_active(source))
                 })
         })
     }
@@ -174,12 +193,16 @@ impl DesktopInput {
         // The Wii Remote does not go through gilrs: its buttons are sources of their own (`WiiA`,
         // `Wii1`…), read from the state its thread keeps.
         let wiimote = self.port_wiimote(controls, port);
+        let real_boomerang = self.port_real_boomerang(controls, port);
         let mut pad = player.pad(
             |source| {
                 !shortcuts.reserved().any(|reserved| reserved == source)
                     && (key_pressed(source, key_events)
                         || gamepads.is_active(device, port, source)
-                        || wiimote.is_some_and(|w| w.source_active(source)))
+                        || wiimote.is_some_and(|w| w.source_active(source))
+                        || real_boomerang
+                            .as_ref()
+                            .is_some_and(|b| b.source_active(source)))
             },
             |axis| gamepads.value(device, port, axis),
         );
@@ -229,6 +252,21 @@ impl DesktopInput {
         self.wiimotes.state(order)
     }
 
+    /// A real Boomerang receiver: the one chosen in the controller list or by
+    /// the "Real Boomerang mode" checkbox. Nothing is auto-selected; that
+    /// keeps the checkbox authoritative and leaves the Wii Remote fallback
+    /// untouched when it is off.
+    pub fn port_real_boomerang(
+        &self,
+        controls: &Controls,
+        port: usize,
+    ) -> Option<RealBoomerangState> {
+        let player = controls.player(port)?;
+        let chosen = player.device.as_deref()?;
+        let index = RealBoomerangs::index_of_name(chosen)?;
+        self.real_boomerangs.state(index)
+    }
+
     /// The motion sensor that feeds a port's Boomerang.
     ///
     /// **It is the one of the controller chosen on the port**, whatever it is: a Wii Remote, a Pro
@@ -240,6 +278,9 @@ impl DesktopInput {
         let Some(player) = controls.player(port) else {
             return PortSensor::Off;
         };
+        if let Some(state) = self.port_real_boomerang(controls, port) {
+            return PortSensor::RealBoomerang(state);
+        }
         let chosen = player.device.as_deref();
         if chosen.is_none_or(|name| Wiimotes::index_of_name(name).is_some()) {
             return match self.port_wiimote(controls, port) {
@@ -278,10 +319,23 @@ impl DesktopInput {
         let Some(raw) = sensor.acceleration() else {
             return AT_REST;
         };
-        let [x, y, z] = controls
-            .player(port)
-            .map_or(raw, |player| player.motion_calibration.apply(raw));
+        let [x, y, z] = controls.player(port).map_or(raw, |player| {
+            let calibration = player.motion_calibration;
+            let raw = if matches!(sensor, PortSensor::RealBoomerang(_))
+                && calibration != MotionCalibration::default()
+                && calibration.units_per_g_mg == 0
+            {
+                // A calibration saved before the receiver's units were corrected was computed
+                // with 60 units/g. Feed it the same scale so it still maps rest to 1 g.
+                let legacy = crate::input::real_boomerang::UNITS_PER_G / 60.0;
+                [raw[0] * legacy, raw[1] * legacy, raw[2] * legacy]
+            } else {
+                raw
+            };
+            calibration.apply(raw)
+        });
         match sensor {
+            PortSensor::RealBoomerang(_) => [x, y, z],
             PortSensor::Wiimote(_) => [y, x, z],
             PortSensor::Controller(s) if s.vendor == VENDOR_NINTENDO => [-y, x, z],
             _ => [x, y, z],
@@ -307,10 +361,19 @@ mod tests {
     #[test]
     fn the_arrow_triggers_the_mapping_in_both_spellings() {
         let pressed = HashSet::from([canonical_key_name("ArrowUp")]);
-        assert!(key_pressed(&Source::key("ArrowUp"), &pressed), "the factory one");
-        assert!(key_pressed(&Source::key("Up"), &pressed), "the captured one");
+        assert!(
+            key_pressed(&Source::key("ArrowUp"), &pressed),
+            "the factory one"
+        );
+        assert!(
+            key_pressed(&Source::key("Up"), &pressed),
+            "the captured one"
+        );
         assert!(!key_pressed(&Source::key("ArrowDown"), &pressed));
-        assert!(!key_pressed(&Source::button("DPadUp"), &pressed), "a button is not a key");
+        assert!(
+            !key_pressed(&Source::button("DPadUp"), &pressed),
+            "a button is not a key"
+        );
     }
 
     /// A non-egui layout key such as cedilla on an ABNT2 keyboard maps by its lowercase
