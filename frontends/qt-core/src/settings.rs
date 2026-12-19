@@ -2166,7 +2166,11 @@ impl qobject::SettingsModel {
         let port = self.port();
         self.with(|emu_core| {
             let sensor = emu_core.host_input.port_sensor(&emu_core.settings.controls, port);
-            matches!(sensor, PortSensor::Controller(s) if s.permission_denied)
+            match sensor {
+                PortSensor::Controller(s) => s.permission_denied,
+                PortSensor::RealBoomerang(b) => b.permission_denied,
+                _ => false,
+            }
         })
     }
 
