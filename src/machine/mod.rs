@@ -2407,6 +2407,9 @@ impl<C: CpuBackend> ArgSource for GuestArgs<'_, C> {
     }
 }
 
+/// The class the `.mif` dependency list uses to grant the SD card service (`fs:/card0/`).
+pub const CARD0_ACCESS: u32 = 0x0101_414E;
+
 pub struct Machine<C: CpuBackend> {
     cpu: C,
     module: LoadedModule,
@@ -2467,6 +2470,9 @@ pub struct Machine<C: CpuBackend> {
     graphics: GraphicsState,
     /// The game's file system.
     vfs: Vfs,
+    /// Whether the applet's `.mif` declares the `AEECLSID_CARD0_ACCESS` dependency that opens
+    /// the mounted removable drives on the console. See [`Machine::set_mif_classes`].
+    card_access: bool,
     /// Open files, indexed by the guest's `IFile` pointer.
     open_files: HashMap<u32, OpenFile>,
     /// Last file error, returned by `IFILEMGR_GetLastError`.
@@ -3186,6 +3192,27 @@ impl<C: CpuBackend> Machine<C> {
         self.z_wheel = options;
     }
 
+    /// Grants (or removes) the applet's access to the mounted removable drives.
+    ///
+    /// The console grants `fs:/card0/` through the `AEECLSID_CARD0_ACCESS` (`0x0101414E`)
+    /// dependency in the applet's `.mif`: a module that does not declare it does not get the
+    /// service, and writing the dependency only in the port is not enough. Pass the module's
+    /// `.mif` required classes before the applet runs — see
+    /// [`crate::library::required_classes`].
+    pub fn set_mif_classes(&mut self, classes: impl IntoIterator<Item = u32>) {
+        self.card_access = classes.into_iter().any(|class| class == CARD0_ACCESS);
+    }
+
+    /// Mounts a removable drive at the top of `fs:/` (`card0` answers `fs:/card0/`).
+    pub fn mount_drive(&mut self, name: &str, root: &std::path::Path, writable: bool) {
+        self.vfs.mount_drive(name, root, writable);
+    }
+
+    /// Unmounts a removable drive; its guest path falls back to the device folder.
+    pub fn unmount_drive(&mut self, name: &str) {
+        self.vfs.unmount_drive(name);
+    }
+
     pub fn new(cpu: C, module: LoadedModule, root: impl Into<std::path::PathBuf>) -> Self {
         let storage = crate::storage::StoragePaths::from_root(crate::config::config_dir());
         Self::new_with_storage(cpu, module, root, &storage, None)
@@ -3268,8 +3295,13 @@ impl<C: CpuBackend> Machine<C> {
                 vfs.set_device_root(device.clone());
                 // And the same save store: the writable `/mod/` is a single one.
                 vfs.set_save_root(save_root.unwrap_or_else(|| storage.mod_saves()));
+                // Removable drives sit at the top of `fs:/` (`fs:/card0/...`).
+                for drive in &storage.drives {
+                    vfs.mount_drive(&drive.name, &drive.path, drive.writable);
+                }
                 vfs
             },
+            card_access: false,
             open_files: HashMap::new(),
             file_error: SUCCESS,
             decoders: HashMap::new(),

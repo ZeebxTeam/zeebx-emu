@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// Free and total bytes of the host file system that holds `path`.
+///
+/// A mounted removable drive reports the space of the folder's own file system (the card's FAT
+/// on a real reader, the host disk for a folder). Only Linux reads it; the other hosts answer
+/// with the emulator's fixed numbers, which is what the main `fs:/` has always reported there.
+fn host_space(path: &std::path::Path) -> Option<(u32, u32)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        // SAFETY: `statvfs` fills the struct we own; `name` is a valid NUL-terminated string.
+        let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(name.as_ptr(), &mut info) } != 0 {
+            return None;
+        }
+        let block = u64::from(info.f_frsize).max(1);
+        let total = (info.f_blocks as u64).saturating_mul(block);
+        let free = (info.f_bavail as u64).saturating_mul(block);
+        Some((
+            total.min(u64::from(u32::MAX)) as u32,
+            free.min(u64::from(u32::MAX)) as u32,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 impl<C: CpuBackend> Machine<C> {
     /// Root of the file system the game sees.
     pub fn file_root(&self) -> &std::path::Path {
@@ -52,6 +82,28 @@ impl<C: CpuBackend> Machine<C> {
             }
             machine.fs_log.push_back(line);
         };
+        // A mounted removable drive is only visible to an applet whose `.mif` declares the
+        // `AEECLSID_CARD0_ACCESS` (`0x0101414E`) dependency, as on the console. Refuse a path
+        // inside a mounted drive before it reaches the VFS, and say why in the file log.
+        let asks_path = matches!(
+            name,
+            "OpenFile" | "Test" | "Remove" | "MkDir" | "RmDir" | "EnumInit" | "GetFreeSpaceEx"
+        ) || (name == "GetInfo" && iface == Interface::FileMgr);
+        if asks_path && a1 != 0 {
+            let guest_path = self.cpu.read_cstring(a1, MAX_STRING);
+            if self.drive_denied(&guest_path) {
+                let result = if name == "OpenFile" { 0 } else { EUNSUPPORTED };
+                self.file_error = EUNSUPPORTED;
+                log_fs(
+                    self,
+                    format!(
+                        "{name} \"{guest_path}\" -> {result} (mounted drive; the .mif does not \
+                         declare 0x0101414E)"
+                    ),
+                );
+                return Ok(Some(result));
+            }
+        }
         let result = match name {
             "AddRef" => self.objects.add_ref(this),
             "Release" => {
@@ -177,27 +229,32 @@ impl<C: CpuBackend> Machine<C> {
             "Rename" => {
                 let origin = self.cpu.read_cstring(a1, MAX_STRING);
                 let dest = self.cpu.read_cstring(a2, MAX_STRING);
-                // The destination is always created in the writable layer; the source may be in
-                // the package.
-                let to = self.vfs.resolve_new(&dest);
-                match (self.vfs.resolve(&origin), to) {
-                    (Some(src_path), Some(to)) => {
-                        if let Some(dest_dir) = to.parent() {
-                            let _ = std::fs::create_dir_all(dest_dir);
+                if self.drive_denied(&origin) || self.drive_denied(&dest) {
+                    self.file_error = EUNSUPPORTED;
+                    EUNSUPPORTED
+                } else {
+                    // The destination is always created in the writable layer; the source may be in
+                    // the package.
+                    let to = self.vfs.resolve_new(&dest);
+                    match (self.vfs.resolve(&origin), to) {
+                        (Some(src_path), Some(to)) => {
+                            if let Some(dest_dir) = to.parent() {
+                                let _ = std::fs::create_dir_all(dest_dir);
+                            }
+                            // Source in the package: it is immutable, so the destination is created in
+                            // the writable layer and the source stays. Written source: it is actually
+                            // moved.
+                            let rename_result = match self.vfs.is_writable_path(&src_path) {
+                                true => std::fs::rename(&src_path, &to),
+                                false => std::fs::copy(&src_path, &to).map(|_| ()),
+                            };
+                            match rename_result {
+                                Ok(()) => SUCCESS,
+                                Err(_) => EFAILED,
+                            }
                         }
-                        // Source in the package: it is immutable, so the destination is created in
-                        // the writable layer and the source stays. Written source: it is actually
-                        // moved.
-                        let rename_result = match self.vfs.is_writable_path(&src_path) {
-                            true => std::fs::rename(&src_path, &to),
-                            false => std::fs::copy(&src_path, &to).map(|_| ()),
-                        };
-                        match rename_result {
-                            Ok(()) => SUCCESS,
-                            Err(_) => EFAILED,
-                        }
+                        _ => EFAILED,
                     }
-                    _ => EFAILED,
                 }
             }
             "MkDir" => {
@@ -236,6 +293,24 @@ impl<C: CpuBackend> Machine<C> {
                 let path_text = self.cpu.read_cstring(a1, MAX_STRING);
                 let out_total = a2;
                 let out_free = self.cpu.read_reg(Reg::R3);
+                // A mounted removable drive answers with the host file system the folder lives
+                // on: the card's FAT on a real SD reader, the host disk for a folder. The
+                // dependency was already checked above (a denied applet got EUNSUPPORTED there).
+                if let Some(root) = self
+                    .vfs
+                    .drive_for(&path_text)
+                    .map(|drive| drive.root.clone())
+                {
+                    let (total, free) =
+                        host_space(&root).unwrap_or((FS_TOTAL_BYTES, FS_FREE_BYTES));
+                    if out_total != 0 {
+                        self.cpu.write_u32(out_total, total)?;
+                    }
+                    if out_free != 0 {
+                        self.cpu.write_u32(out_free, free)?;
+                    }
+                    return Ok(Some(SUCCESS));
+                }
                 // There is no peripheral card on this console: the Zeebo keeps everything in NAND,
                 // and `fs:/card0/` is how the game asks for one. `EUNSUPPORTED` is the documented
                 // answer, and it is what makes the game use the main file system.
@@ -400,6 +475,16 @@ impl<C: CpuBackend> Machine<C> {
             format!("{name}{path_text}  ({a1:#x} {a2:#x} {a3:#x}) -> {result}"),
         );
         Ok(Some(result))
+    }
+
+    /// Whether the applet is refused a mounted removable drive for lack of the `.mif`
+    /// dependency.
+    ///
+    /// On the console `fs:/card0/` is granted by the `AEECLSID_CARD0_ACCESS` dependency, so an
+    /// applet that does not declare it does not see a mounted card. An unmounted drive is not
+    /// affected: `fs:/card0/` is then the device folder, as it always was.
+    fn drive_denied(&self, guest_path: &str) -> bool {
+        !self.card_access && self.vfs.drive_for(guest_path).is_some()
     }
 
     /// The adjusted copy of `tectoy.cfg`, when that is what the Z-Wheel should read.

@@ -1506,6 +1506,30 @@ unsafe fn register_core_options() {
             label: c"Handheld (weak handheld device)".as_ptr(),
         };
 
+        // Card folders under `<system>/zeebx/cards/`: the Libretro ABI has no folder picker, so the
+        // option lists the folders by name and the chosen one is mounted as `fs:/card0/`. The list
+        // is read now, like the SoundFont banks.
+        let mut card_values = [RetroCoreOptionValue {
+            value: std::ptr::null(),
+            label: std::ptr::null(),
+        }; 128];
+        card_values[0] = RetroCoreOptionValue {
+            value: c"desligado".as_ptr(),
+            label: c"Off (no card)".as_ptr(),
+        };
+        for (i, name) in cards_in_system_dir()
+            .into_iter()
+            .filter(|name| !name.contains(['|', ';']))
+            .take(126)
+            .enumerate()
+        {
+            let name = leaked_c_text(&name);
+            card_values[i + 1] = RetroCoreOptionValue {
+                value: name,
+                label: name,
+            };
+        }
+
         let mut fps_limit_values = [RetroCoreOptionValue {
             value: std::ptr::null(),
             label: std::ptr::null(),
@@ -1604,7 +1628,7 @@ unsafe fn register_core_options() {
         // **One definition per port**, and there are two because the console has two
         // (`input::PORTS`). Each player turns on their own: whoever plays with the stick on Z-Pad 1
         // does not force the owner of Z-Pad 2 to play with the d-pad turning into an axis.
-        let option_defs: [RetroCoreOptionV2Definition; 20] = [
+        let option_defs: [RetroCoreOptionV2Definition; 21] = [
             RetroCoreOptionV2Definition {
                 key: c"zeebx_midi_backend".as_ptr(),
                 desc: c"MIDI synthesizer (restart)".as_ptr(),
@@ -1796,6 +1820,16 @@ unsafe fn register_core_options() {
                 default_value: c"disabled".as_ptr(),
             },
             RetroCoreOptionV2Definition {
+                key: c"zeebx_card0".as_ptr(),
+                desc: c"SD card (restart)".as_ptr(),
+                desc_categorized: c"SD card (restart)".as_ptr(),
+                info: c"Folder shown to the game as fs:/card0/, the console's SD card slot. Put each card's root folder inside cards/, under RetroArch's system folder (inside the zeebx profile folder; the log prints the exact path when the game opens), and pick it here. Only applets whose .mif declares the 0x0101414E dependency see the card, as on the console. Off leaves fs:/card0/ as the device's own folder. Reload the game to apply.".as_ptr(),
+                info_categorized: c"The folder mounted as fs:/card0/. Put it in cards/ under the system folder. Reload the game to apply.".as_ptr(),
+                category_key: c"sistema".as_ptr(),
+                values: card_values,
+                default_value: c"desligado".as_ptr(),
+            },
+            RetroCoreOptionV2Definition {
                 key: std::ptr::null(),
                 desc: std::ptr::null(),
                 desc_categorized: std::ptr::null(),
@@ -1831,7 +1865,16 @@ unsafe fn register_core_options() {
             "SoundFont bank (restart); {}",
             std::iter::once("auto".to_string()).chain(soundfonts).collect::<Vec<_>>().join("|")
         ));
-        let variables: [RetroVariable; 20] = [
+        let cards: Vec<String> = cards_in_system_dir()
+            .into_iter()
+            .filter(|name| !name.contains(['|', ';']))
+            .take(126)
+            .collect();
+        let card_value = leaked_c_text(&format!(
+            "SD card (restart); {}",
+            std::iter::once("desligado".to_string()).chain(cards).collect::<Vec<_>>().join("|")
+        ));
+        let variables: [RetroVariable; 21] = [
             RetroVariable {
                 key: c"zeebx_midi_backend".as_ptr(),
                 value: c"MIDI synthesizer (restart); auto|timbres|soundfont".as_ptr(),
@@ -1911,6 +1954,10 @@ unsafe fn register_core_options() {
                 value: c"D-pad on the stick axes (player 2); disabled|enabled".as_ptr(),
             },
             RetroVariable {
+                key: c"zeebx_card0".as_ptr(),
+                value: card_value,
+            },
+            RetroVariable {
                 key: std::ptr::null(),
                 value: std::ptr::null(),
             },
@@ -1943,6 +1990,74 @@ fn banks_in_system_dir() -> Vec<String> {
         .into_iter()
         .filter_map(|path| path.file_name()?.to_str().map(str::to_owned))
         .collect()
+}
+
+/// Where the core looks for card folders: `cards`, next to the profile's `aparelho/` and `cache/`
+/// inside the frontend's system folder (`<system>/zeebx/cards`).
+///
+/// The Libretro ABI has no folder picker: a core option is a list of fixed values. The cards are
+/// therefore folders inside this folder, each one being the root of a card (`games/sa1/...` at
+/// its top, as on the real card). The core option lists them by name.
+fn cards_dir(system: &Path) -> PathBuf {
+    StoragePaths::for_frontend(system, Some(system))
+        .device
+        .with_file_name("cards")
+}
+
+/// The card folders the frontend can choose, in order, for the `zeebx_card0` option.
+fn cards_in_system_dir() -> Vec<String> {
+    let Some(system) = dir(ENV_GET_SYSTEM_DIRECTORY) else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(cards_dir(&system)) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The option value off, or absent, means no card; any other text names a folder in `dir`.
+fn card_path_from_option(value: Option<&str>, dir: &Path) -> Option<PathBuf> {
+    let name = value?.trim();
+    if name.is_empty()
+        || matches!(
+            name.to_ascii_lowercase().as_str(),
+            "desligado" | "disabled" | "off"
+        )
+    {
+        return None;
+    }
+    Some(dir.join(name))
+}
+
+/// Mounts the card chosen in `zeebx_card0` as `fs:/card0/`, if the folder exists.
+///
+/// A missing folder is a warning and no card: the game still runs, with `fs:/card0/` as the
+/// device's own folder, as it did before this option existed.
+fn apply_card_option(storage: &mut StoragePaths, base: &Path) {
+    let dir = cards_dir(base);
+    let selected = unsafe { read_option(c"zeebx_card0") };
+    let Some(path) = card_path_from_option(selected.as_deref(), &dir) else {
+        return;
+    };
+    if path.is_dir() {
+        log(&format!(
+            "Zeebx: SD card card0 mounted from {}",
+            path.display()
+        ));
+        storage.mount_drive("card0", path, true);
+    } else {
+        warning(&format!(
+            "Zeebx: SD card '{}' not found in {}",
+            selected.unwrap_or_default().trim(),
+            dir.display()
+        ));
+    }
 }
 
 /// A C string that lives until the end of the process.
@@ -2480,7 +2595,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
     // and the cache of extracted content. The title's saves stay in the saves directory, which is
     // what the frontend syncs. It is the same split PPSSPP makes between `flash0` and the memory
     // stick.
-    let storage = StoragePaths::for_frontend(&save_dir, system.as_deref());
+    let mut storage = StoragePaths::for_frontend(&save_dir, system.as_deref());
     if let Err(error) = storage.create_dirs() {
         log(&format!(
             "Zeebx: no permission on {} / {}: {error}",
@@ -2489,10 +2604,16 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
         ));
         return false;
     }
+    // Cards are folders under the system profile; the core option names the one used as
+    // `fs:/card0/`. The same base `for_frontend` falls back to when the frontend gives no system
+    // folder.
+    let cards_base = system.as_deref().unwrap_or(&save_dir);
+    apply_card_option(&mut storage, cards_base);
     log(&format!(
-        "Zeebx: saves in {}, system in {}",
+        "Zeebx: saves in {}, system in {}, cards in {}",
         storage.saves.display(),
-        storage.cache.display()
+        storage.cache.display(),
+        cards_dir(cards_base).display()
     ));
     // Keyboard: the Z-Wheel navigates through `AVK_*`, which the RetroPad does not produce.
     static KEYBOARD: RetroKeyboardCallback = RetroKeyboardCallback {
@@ -3273,7 +3394,8 @@ pub extern "C" fn retro_reset() {
         return;
     };
     let system = dir(ENV_GET_SYSTEM_DIRECTORY);
-    let storage = StoragePaths::for_frontend(&save_dir, system.as_deref());
+    let mut storage = StoragePaths::for_frontend(&save_dir, system.as_deref());
+    apply_card_option(&mut storage, system.as_deref().unwrap_or(&save_dir));
     let text = path.to_string_lossy().into_owned();
     // SAFETY: the same setup as loading, on the `retro_run` thread.
     match unsafe { load(&text, &storage, ports, path.clone()) } {
@@ -3725,6 +3847,30 @@ mod tests {
         );
         assert_eq!(bank_from_option(Some("auto"), &dir), None);
         assert_eq!(bank_from_option(None, &dir), None);
+    }
+
+    /// The card option picks a folder inside the profile's `cards/` folder, next to `aparelho/`;
+    /// off/empty/nothing means no card, and the host path is built from the chosen folder name.
+    #[test]
+    fn the_card_option_points_to_the_cards_dir() {
+        let system = Path::new("/retroarch/system");
+        let dir = cards_dir(system);
+        assert_eq!(
+            dir,
+            StoragePaths::for_frontend(system, Some(system))
+                .device
+                .with_file_name("cards")
+        );
+        assert!(dir.starts_with(system));
+        assert_eq!(
+            card_path_from_option(Some("sa1-sd"), &dir),
+            Some(dir.join("sa1-sd"))
+        );
+        assert_eq!(card_path_from_option(Some(" desligado "), &dir), None);
+        assert_eq!(card_path_from_option(Some("off"), &dir), None);
+        assert_eq!(card_path_from_option(Some("disabled"), &dir), None);
+        assert_eq!(card_path_from_option(Some(""), &dir), None);
+        assert_eq!(card_path_from_option(None, &dir), None);
     }
 
     #[test]

@@ -73,6 +73,47 @@ the library climbs two. That is why the neighboring folder is only visible when 
 a package's `mod/`. A loose `.mod` sees only its own folder: the one above belongs to the user —
 if it were `~/Downloads`, the game could delete whatever was there.
 
+### Removable drives (`fs:/card0/`, `fs:/card1/`, ...)
+
+The console exposes its SD card slots at the top of the device file system: `fs:/card0/` is the
+card's own root, not a folder inside the NAND. A mounted drive (`Vfs::mount_drive`) puts a host
+folder in that place, without the guest path changing: `fs:/card0/games/sa1/level.prs` is
+`<chosen folder>/games/sa1/level.prs` on the host, and the same folder can be copied to a real
+card.
+
+| Layer | Virtual | Host | Access |
+|---|---|---|---|
+| drive | `/card0/...` | the folder chosen for `card0` | read, and write when the drive is writable |
+
+Without a drive mounted, `fs:/card0/` is just another folder of the device (`aparelho/card0/`),
+as it always was, and a path that exists there keeps opening for any applet. Rules that hold for
+a mounted drive:
+
+- `..` is resolved in the virtual file system before the host path exists, so it cannot leave
+  the drive for the folder that holds it; a symbolic link between the drive root and the file
+  makes the path be refused, like the other layers.
+- **The `.mif` dependency**: on the console `fs:/card0/` is a service granted by the
+  `AEECLSID_CARD0_ACCESS` (`0x0101414E`) dependency in the applet's `.mif` (the firmware's ACL is
+  `0x0101414E = r / rw :/card0`). `library::required_classes` reads the class records of the
+  `.mif`, and `Machine::set_mif_classes` denies a mounted drive to an applet whose `.mif` does
+  not declare it: the call gets `EUNSUPPORTED` (or a null `IFile*`), with the reason in the file
+  log. Only `Zeebo Channels - Opera Mini` in the library declares it today.
+- `GetFreeSpaceEx` answers with the free and total bytes of the host file system under the drive
+  folder (Linux `statvfs`); on other hosts it keeps the fixed numbers of the main `fs:/`.
+- The drives come from configuration: `settings.json`'s `drives` map (edited from the interface's
+  settings: the Qt settings window shows one folder field per slot, `fs:/card0` through
+  `fs:/card3`), `[system] card0 = /path` in the headless `config.ini`, and `--card0=DIR` /
+  `--drive=NAME=DIR` on the `run`/`session` command lines. In the Libretro core there is no folder
+  picker in the ABI: the `zeebx_card0` core option lists the folders inside `cards/` under
+  RetroArch's system profile folder (`<system>/zeebx/cards/`) and mounts the chosen one as
+  `fs:/card0/`; off (default) mounts nothing. The log prints the exact folder path when the game
+  opens.
+- Save states reopen files inside the drives (`Vfs::contains_host` includes the mounted roots).
+
+A USB pendrive is the same kind of drive on the console side (the firmware has a USB mass
+storage stack besides the SD slots); once the path it appears under is confirmed on real
+hardware, mounting it is one more entry in the same table.
+
 There is one store, not one per content, because that is how the console does it: a game that
 looks for another game's save in `fs:/mod/<dir>/` finds it. The price is that two versions of the
 same game, with the same folder, share the save. Up to 0.5.0 there was a per-content overlay in

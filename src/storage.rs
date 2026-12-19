@@ -22,6 +22,21 @@ pub const PROFILE_DIR: &str = "zeebx";
 const SHARED_SAVES_DIR: &str = "mod";
 /// Marks, in the source, that the migration to the shared store has already been done.
 pub const MIGRATED_MARKER: &str = ".migrado-para-saves-mod";
+/// A removable drive the guest finds at the top of `fs:/` (`card0` is `fs:/card0/...`).
+///
+/// The console exposes its SD card slots as `fs:/card0/`..`fs:/card3/`, and the firmware's USB
+/// stack can mount a pendrive the same way. Here the drive is a host folder chosen by the
+/// player: the guest path is the same, and the same folder can be copied to a real card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DriveMount {
+    /// Guest name, without slashes (`card0`).
+    pub name: String,
+    /// Host folder backing the drive.
+    pub path: PathBuf,
+    /// Whether the guest may write, create and delete inside the drive.
+    pub writable: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoragePaths {
     /// `.../zeebx` root created under the frontend's saves directory.
@@ -40,6 +55,8 @@ pub struct StoragePaths {
     /// pruning or re-extracting the cache. False only when someone builds the profile by hand,
     /// without overlay, and then the game writes next to the `.mod`.
     pub overlay: bool,
+    /// Removable drives mounted at the top of `fs:/`, in order.
+    pub drives: Vec<DriveMount>,
 }
 
 impl StoragePaths {
@@ -58,6 +75,7 @@ impl StoragePaths {
             // The desktop wrote inside the extraction, in the cache, and pruning the cache took
             // the save with it. The save lives in `saves/mod/<dir>/`, as in the other frontends.
             overlay: true,
+            drives: Vec::new(),
         }
     }
 
@@ -97,6 +115,7 @@ impl StoragePaths {
             metadata: save_profile.join("metadata"),
             root: save_profile,
             overlay: true,
+            drives: Vec::new(),
         }
     }
 
@@ -132,6 +151,27 @@ impl StoragePaths {
     /// they would on the device.
     pub fn mod_saves(&self) -> PathBuf {
         self.saves.join(SHARED_SAVES_DIR)
+    }
+
+    /// Mounts a removable drive at the top of `fs:/`, replacing a drive of the same name.
+    pub fn mount_drive(&mut self, name: &str, path: impl Into<PathBuf>, writable: bool) {
+        let name = name.trim_matches('/');
+        if name.is_empty() || name.eq_ignore_ascii_case("mod") {
+            return;
+        }
+        let drive = DriveMount {
+            name: name.to_string(),
+            path: path.into(),
+            writable,
+        };
+        match self
+            .drives
+            .iter_mut()
+            .find(|existing| existing.name.eq_ignore_ascii_case(name))
+        {
+            Some(existing) => *existing = drive,
+            None => self.drives.push(drive),
+        }
     }
 
     /// Moves into the shared store what the saves kept before it.
