@@ -238,8 +238,9 @@ pub struct MotionCalibration {
     /// How much the sensor measures for 1 g, in mg.
     #[serde(rename = "escala_mg")]
     pub scale_mg: i32,
-    /// Raw units per g used when the calibration was taken, in mg. Zero is the legacy save
-    /// (60_000 for the real Boomerang), converted when it is applied to the current units.
+    /// Marker of the real Boomerang unit correction: `45_300` for a calibration taken after
+    /// `parse_report` switched to 45.3 counts/g; zero is an older save (60 units/g), converted
+    /// when applied to the real receiver. Other sensors ignore this field.
     #[serde(default)]
     pub units_per_g_mg: i32,
 }
