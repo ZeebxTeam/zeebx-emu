@@ -224,9 +224,10 @@ the generic HID hat and 12 buttons. The real Boomerang's X/Y/Z are already in th
 Boomerang frame of reference (X = length, Z = face normal), so they pass straight through; the
 buttons map to `Boomerang1`, `Boomerang2`, `BoomerangHome` and the D-pad. In the controls screen
 the receiver appears as `Real Boomerang 1`. The 2D steering view turns clockwise on a right turn
-(the old sign was inverted), and beside it the same texture is projected in 3D from the three
-accelerometer axes: pitch and roll foreshorten the card while the reference gameplay grip stays
-upright. On a port whose console device is `Boomerang`, the
+(the old sign was inverted), and beside it the same texture is projected in 3D with a real
+perspective by the Rust image provider (`real_boomerang::preview`): the steering angle turns the
+card in the screen plane and the out-of-plane component tilts it around the horizontal axis, with
+bilinear texture sampling. On a port whose console device is `Boomerang`, the
 `Real Boomerang mode` checkbox selects the first receiver (preferring a readable one) and
 unchecking it returns the port to keyboard only; choosing `Real Boomerang 1` in the controller list
 does the same.

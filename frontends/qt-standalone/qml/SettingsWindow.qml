@@ -763,7 +763,7 @@ ApplicationWindow {
                                 // accelerometer axes that the 2D steering angle leaves out.
                                 Boomerang3D {
                                     Layout.preferredWidth: 280
-                                    Layout.preferredHeight: 250
+                                    Layout.preferredHeight: 260
                                     ax: window.dependsOn([controlsTab.tick], cfg.motionX())
                                     ay: window.dependsOn([controlsTab.tick], cfg.motionY())
                                     az: window.dependsOn([controlsTab.tick], cfg.motionZ())

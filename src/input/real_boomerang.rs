@@ -21,9 +21,10 @@
 //!
 //! [`permission_denied`]: RealBoomerangState::permission_denied
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::input::bindings::Source;
+use crate::video::icon::{self, Image};
 
 /// USB vendor and product of the Freescale/TecToy Boomerang receiver.
 pub const VENDOR: u16 = 0x15A2;
@@ -462,6 +463,130 @@ mod linux {
     }
 }
 
+/// Renders the Boomerang texture in a true 3D perspective for the controls preview.
+///
+/// `address` is `boomerang3d/x/y/z`, with the accelerometer in g. The projection uses the same
+/// in-plane steering angle as the 2D preview and tilts around the horizontal axis from the
+/// out-of-plane component. The texture is decoded once and sampled bilinearly.
+pub fn preview(address: &str) -> Option<Image> {
+    let mut parts = address.split('/');
+    if parts.next() != Some("boomerang3d") {
+        return None;
+    }
+    let ax: f32 = parts.next()?.parse().ok()?;
+    let ay: f32 = parts.next()?.parse().ok()?;
+    let az: f32 = parts.next()?.parse().ok()?;
+    let texture = boomerang_texture()?;
+    Some(render_preview(texture, [ax, ay, az], 280, 260))
+}
+
+fn boomerang_texture() -> Option<&'static Image> {
+    static TEXTURE: OnceLock<Option<Image>> = OnceLock::new();
+    TEXTURE
+        .get_or_init(|| {
+            icon::decode_png(include_bytes!("../../assets/boomerang.png"))
+                .ok()
+                .map(|image| image.downscaled(512))
+        })
+        .as_ref()
+}
+
+fn render_preview(texture: &Image, acceleration: [f32; 3], width: usize, height: usize) -> Image {
+    let [ax, ay, az] = acceleration;
+    let magnitude = (ax * ax + ay * ay + az * az).sqrt();
+    let [gx, gy, gz] = if magnitude > 1e-4 {
+        [ax / magnitude, ay / magnitude, az / magnitude]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let in_plane = (gx * gx + gy * gy).sqrt();
+    let fade = ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
+    // Same steering direction as the 2D view: a right turn rotates clockwise on screen.
+    let theta = (-gx.atan2(gy)) * fade;
+    let phi = (-gz.atan2(in_plane)).clamp(-1.25, 1.25);
+    let (sin_t, cos_t) = theta.sin_cos();
+    let (sin_p, cos_p) = phi.sin_cos();
+    // Plane normal after R = Rz(theta) * Rx(phi).
+    let normal = [sin_p * sin_t, -sin_p * cos_t, cos_p];
+
+    let model_width = 1.0_f32;
+    let model_height = texture.height as f32 / texture.width as f32;
+    let center_x = width as f32 / 2.0;
+    let center_y = height as f32 / 2.0;
+    let distance = 4.0_f32;
+    let half_diagonal =
+        (0.25 * model_width * model_width + 0.25 * model_height * model_height).sqrt();
+    let pixels_per_unit = 0.84 * (width.min(height) as f32 / 2.0) / half_diagonal;
+    let focal = pixels_per_unit * distance;
+
+    let mut rgba = vec![0u8; width * height * 4];
+    for py in 0..height {
+        for px in 0..width {
+            let nx = (px as f32 + 0.5 - center_x) / focal;
+            let ny = (py as f32 + 0.5 - center_y) / focal;
+            let denominator = normal[0] * nx + normal[1] * ny - normal[2];
+            if denominator.abs() < 1e-6 {
+                continue;
+            }
+            let t = -(normal[2] * distance) / denominator;
+            if t <= 0.0 {
+                continue;
+            }
+            let point = [t * nx, t * ny, distance - t];
+            // R^T * point = Rx(-phi) * Rz(-theta) * point.
+            let x1 = cos_t * point[0] + sin_t * point[1];
+            let y1 = -sin_t * point[0] + cos_t * point[1];
+            let z1 = point[2];
+            let x2 = x1;
+            let y2 = cos_p * y1 + sin_p * z1;
+            let u = x2 / model_width + 0.5;
+            let v = y2 / model_height + 0.5;
+            if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                continue;
+            }
+            let pixel = sample_bilinear(texture, u, v);
+            let at = (py * width + px) * 4;
+            rgba[at..at + 4].copy_from_slice(&pixel);
+        }
+    }
+    Image {
+        width,
+        height,
+        rgba,
+    }
+}
+
+fn sample_bilinear(texture: &Image, u: f32, v: f32) -> [u8; 4] {
+    let x = u * texture.width as f32 - 0.5;
+    let y = v * texture.height as f32 - 0.5;
+    let x0 = x.floor();
+    let y0 = y.floor();
+    let fx = x - x0;
+    let fy = y - y0;
+    let mut sum = [0.0_f32; 4];
+    let mut weights = 0.0_f32;
+    for (dy, wy) in [(0.0, 1.0 - fy), (1.0, fy)] {
+        for (dx, wx) in [(0.0, 1.0 - fx), (1.0, fx)] {
+            let xi = (x0 + dx).clamp(0.0, texture.width as f32 - 1.0) as usize;
+            let yi = (y0 + dy).clamp(0.0, texture.height as f32 - 1.0) as usize;
+            let at = (yi * texture.width + xi) * 4;
+            let weight = wx * wy;
+            let alpha = texture.rgba[at + 3] as f32 / 255.0;
+            for channel in 0..3 {
+                sum[channel] += texture.rgba[at + channel] as f32 * alpha * weight;
+            }
+            sum[3] += alpha * weight;
+            weights += weight;
+        }
+    }
+    if sum[3] <= 1e-5 || weights <= 0.0 {
+        return [0, 0, 0, 0];
+    }
+    let alpha = (sum[3] / weights).clamp(0.0, 1.0);
+    let color = |channel: usize| (sum[channel] / sum[3]).clamp(0.0, 255.0) as u8;
+    [color(0), color(1), color(2), (alpha * 255.0) as u8]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +659,25 @@ mod tests {
         let hat_diagonal = parse_report(&report(127, 131, 174, 0x02, 0x00)).unwrap();
         assert!(hat_diagonal.pressed("up"));
         assert!(hat_diagonal.pressed("right"));
+    }
+
+    #[test]
+    fn the_preview_renders_the_texture() {
+        let image = preview("boomerang3d/-0.70/0.52/0.63").unwrap();
+        assert_eq!((image.width, image.height), (280, 260));
+        assert!(image.rgba.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        if let Some(path) = std::env::var_os("ZEEBX_PREVIEW_OUT") {
+            let mut ppm = format!("P6\n{} {}\n255\n", image.width, image.height).into_bytes();
+            for pixel in image.rgba.chunks_exact(4) {
+                let alpha = pixel[3] as u32;
+                for (channel, background) in [32u32, 48, 64].into_iter().enumerate() {
+                    let value =
+                        (background * (255 - alpha) + pixel[channel] as u32 * alpha) / 255;
+                    ppm.push(value as u8);
+                }
+            }
+            std::fs::write(path, ppm).unwrap();
+        }
     }
 
     #[test]
