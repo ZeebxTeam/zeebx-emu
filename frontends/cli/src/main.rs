@@ -344,6 +344,35 @@ fn main() -> ExitCode {
                 surfaces,
             ))
         }
+        // Shows the real Boomerang receiver live: accelerometer and buttons.
+        Some("boomerang") => {
+            let boomerang_seconds: u64 = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--seconds="))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(10);
+            let boomerangs = input::real_boomerang::RealBoomerangs::start();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(boomerang_seconds);
+            while std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                match boomerangs.state(0) {
+                    Some(state) if state.permission_denied => {
+                        println!("real Boomerang found, but /dev/hidraw is not readable: add the udev rule for 15a2:0003");
+                    }
+                    Some(state) => {
+                        let [x, y, z] = state.acceleration;
+                        let pressed = state.pressed_names();
+                        println!(
+                            "x {x:+.2} y {y:+.2} z {z:+.2} g  accelerometer: {}  hat: {}  buttons: {pressed:?}",
+                            if state.with_accelerometer { "yes" } else { "not yet" },
+                            state.hat
+                        );
+                    }
+                    None => println!("no real Boomerang receiver"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
         // Shows the Wii Remote live: buttons and acceleration, to check the reading without a
         // window.
         Some("wiimote") => {
@@ -513,6 +542,8 @@ fn main() -> ExitCode {
             eprintln!(
                 "     zeebx bench <file.mod|zip> [--seconds=N] [--keys=ms:key,...] [--dump=FRAME.bmp] [--key-names=ms:name,...] [--installed=0xCLSID[:id],...] [--dump-surfaces=DIR] [--dpad-on-axes]  (Dynarmic, without a window)"
             );
+            eprintln!("     zeebx boomerang [--seconds=N]  (live real Boomerang receiver)");
+            eprintln!("     zeebx wiimote [--seconds=N]  (live Wii Remote)");
             ExitCode::FAILURE
         }
     }

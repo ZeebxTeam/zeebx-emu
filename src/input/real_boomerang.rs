@@ -1,0 +1,373 @@
+//! The real Zeebo Boomerang receiver, read directly from Linux hidraw.
+//!
+//! The receiver (`15a2:0003`) only starts sending accelerometer data after the
+//! console's activation output report:
+//!
+//! - 7-byte report: `00 78 00 03 00 00 00` (`right=0x7800`, `left=0x0300`,
+//!   little-endian; the games send this through `IHIDDevice::Rumble`).
+//! - Because the HID descriptor has no numbered reports and the receiver has
+//!   no OUT endpoint, Linux's `hidraw` write takes the first byte as the
+//!   report number. The 8-byte write is therefore `00` + the 7-byte report.
+//!
+//! Activated reports are 10 bytes: X, Y, Z (center 0x80, about 60 units per g),
+//! metadata/counter, then the generic HID hat and 12 buttons in the last two
+//! bytes. The real receiver's frame already matches the emulator's Boomerang
+//! frame (X = length, Z = face normal), so axes are passed through.
+//!
+//! Outside Linux there is no reading: [`RealBoomerangs::state`] returns `None`.
+//! On Linux the node usually starts as `0600 root:root`; [`permission_denied`]
+//! tells the interface when a udev rule is needed, just like the other motion
+//! sensors.
+//!
+//! [`permission_denied`]: RealBoomerangState::permission_denied
+
+use std::sync::{Arc, Mutex};
+
+/// USB vendor and product of the Freescale/TecToy Boomerang receiver.
+pub const VENDOR: u16 = 0x15A2;
+pub const PRODUCT: u16 = 0x0003;
+
+/// Size of one activated input report.
+pub const REPORT_LEN: usize = 10;
+
+/// HID report descriptor sends the accelerometer centered at 0x80.
+pub const CENTER: f32 = 128.0;
+
+/// Measured scale of the receiver: about 60 units per g (the games use 60).
+pub const UNITS_PER_G: f32 = 60.0;
+
+/// 8-byte write to Linux hidraw: Report ID 0 followed by the 7-byte activation
+/// report `00 78 00 03 00 00 00`.
+pub const ACTIVATION: [u8; 8] = [0x00, 0x00, 0x78, 0x00, 0x03, 0x00, 0x00, 0x00];
+
+/// What a real Boomerang is doing right now.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RealBoomerangState {
+    /// Acceleration in g in the Boomerang's frame: X = length, Y = in-plane
+    /// width, Z = out of the button face. At rest face up, Z is about +1 g.
+    pub acceleration: [f32; 3],
+    /// HID buttons 1..12, bit 0 for button 1. Button 10 is HOME on the shell.
+    pub buttons: u16,
+    /// HID hat switch: 0 = centered, 1 = up, 2 = up-right, 3 = right,
+    /// 4 = down-right, 5 = down, 6 = down-left, 7 = left, 8 = up-left.
+    pub hat: u8,
+    /// Whether an activated report has been received.
+    pub with_accelerometer: bool,
+    /// The node exists but could not be opened; the interface can show the
+    /// udev rule that unlocks it.
+    pub permission_denied: bool,
+}
+
+impl Default for RealBoomerangState {
+    fn default() -> Self {
+        Self {
+            acceleration: [0.0, 0.0, 1.0],
+            buttons: 0,
+            hat: 0,
+            with_accelerometer: false,
+            permission_denied: false,
+        }
+    }
+}
+
+impl RealBoomerangState {
+    /// Whether a named physical button is pressed.
+    ///
+    /// `1`..`12`, `home` (button 10), and the four cardinal directions follow
+    /// from the hat, including both directions of a diagonal.
+    pub fn pressed(&self, name: &str) -> bool {
+        match name {
+            "home" => self.buttons & (1 << 9) != 0,
+            _ => {
+                if let Ok(number) = name.parse::<u8>()
+                    && (1..=12).contains(&number)
+                {
+                    return self.buttons & (1 << (number - 1)) != 0;
+                }
+                self.directions().iter().any(|d| *d == name)
+            }
+        }
+    }
+
+    /// Cardinal directions present in the hat switch.
+    pub fn directions(&self) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        match self.hat {
+            1 => out.push("up"),
+            2 => out.extend(["up", "right"]),
+            3 => out.push("right"),
+            4 => out.extend(["right", "down"]),
+            5 => out.push("down"),
+            6 => out.extend(["down", "left"]),
+            7 => out.push("left"),
+            8 => out.extend(["left", "up"]),
+            _ => {}
+        }
+        out
+    }
+
+    /// Names of all pressed buttons and directions, for logs and diagnostics.
+    pub fn pressed_names(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for number in 1..=12u8 {
+            if self.buttons & (1 << (number - 1)) != 0 {
+                out.push(if number == 10 {
+                    "home".to_string()
+                } else {
+                    number.to_string()
+                });
+            }
+        }
+        out.extend(self.directions().iter().map(|d| (*d).to_string()));
+        out
+    }
+}
+
+/// Decode one activated 10-byte hidraw report.
+pub fn parse_report(report: &[u8]) -> Option<RealBoomerangState> {
+    if report.len() < REPORT_LEN {
+        return None;
+    }
+    let raw = &report[..REPORT_LEN];
+    let x = (raw[0] as f32 - CENTER) / UNITS_PER_G;
+    let y = (raw[1] as f32 - CENTER) / UNITS_PER_G;
+    let z = (raw[2] as f32 - CENTER) / UNITS_PER_G;
+    // b8: hat in the low nibble, buttons 1..4 in the high nibble.
+    // b9: buttons 5..12, low bit = button 5.
+    let buttons = (((raw[8] >> 4) & 0x0f) as u16) | ((raw[9] as u16) << 4);
+    Some(RealBoomerangState {
+        acceleration: [x, y, z],
+        buttons,
+        hat: raw[8] & 0x0f,
+        with_accelerometer: true,
+        permission_denied: false,
+    })
+}
+
+/// The receivers found, in node order.
+#[derive(Clone, Default)]
+pub struct RealBoomerangs {
+    states: Arc<Mutex<Vec<(std::path::PathBuf, RealBoomerangState)>>>,
+}
+
+impl RealBoomerangs {
+    /// Starts looking for receivers in the background.
+    pub fn start() -> Self {
+        let boomerangs = Self::default();
+        #[cfg(target_os = "linux")]
+        {
+            let states = boomerangs.states.clone();
+            let _ = std::thread::Builder::new()
+                .name("boomerang-search".into())
+                .spawn(move || linux::search(states));
+        }
+        boomerangs
+    }
+
+    /// How many receivers were found (including nodes in `permission_denied`).
+    pub fn count(&self) -> usize {
+        self.states.lock().map(|e| e.len()).unwrap_or(0)
+    }
+
+    /// State of the `index`-th receiver.
+    pub fn state(&self, index: usize) -> Option<RealBoomerangState> {
+        self.states
+            .lock()
+            .ok()?
+            .get(index)
+            .map(|(_, state)| state.clone())
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use super::*;
+    use std::collections::HashSet;
+    use std::fs::{File, OpenOptions};
+    use std::io::{ErrorKind, Read, Write};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    /// Looks for receivers forever, opening a reader for each new hidraw node.
+    pub(super) fn search(states: Arc<Mutex<Vec<(PathBuf, RealBoomerangState)>>>) {
+        let opened: Arc<Mutex<HashSet<PathBuf>>> = Default::default();
+        loop {
+            let nodes = devices();
+            for node in &nodes {
+                if opened.lock().is_ok_and(|a| a.contains(node)) {
+                    continue;
+                }
+                match OpenOptions::new().read(true).write(true).open(node) {
+                    Ok(file) => {
+                        if let Ok(mut list) = states.lock() {
+                            list.retain(|(path, _)| path != node);
+                            list.push((node.clone(), RealBoomerangState::default()));
+                            list.sort_by(|a, b| node_number(&a.0).cmp(&node_number(&b.0)));
+                        }
+                        if let Ok(mut a) = opened.lock() {
+                            a.insert(node.clone());
+                        }
+                        let (states, opened, node) = (states.clone(), opened.clone(), node.clone());
+                        let _ =
+                            std::thread::Builder::new()
+                                .name("boomerang".into())
+                                .spawn(move || {
+                                    read(&node, file, &states);
+                                    if let Ok(mut a) = opened.lock() {
+                                        a.remove(&node);
+                                    }
+                                    if let Ok(mut list) = states.lock() {
+                                        list.retain(|(path, _)| path != &node);
+                                    }
+                                });
+                    }
+                    Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                        if let Ok(mut list) = states.lock() {
+                            if let Some((_, state)) = list.iter_mut().find(|(path, _)| path == node)
+                            {
+                                state.permission_denied = true;
+                            } else {
+                                list.push((
+                                    node.clone(),
+                                    RealBoomerangState {
+                                        permission_denied: true,
+                                        ..Default::default()
+                                    },
+                                ));
+                                list.sort_by(|a, b| node_number(&a.0).cmp(&node_number(&b.0)));
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+            // Forget denied nodes that disappeared, and open nodes that vanished
+            // (their reader thread also removes itself when read fails).
+            if let Ok(mut list) = states.lock() {
+                list.retain(|(node, state)| !state.permission_denied || node.exists());
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn node_number(node: &Path) -> u32 {
+        node.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_prefix("hidraw"))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(u32::MAX)
+    }
+
+    /// hidraw nodes whose parent HID device is the Boomerang receiver.
+    fn devices() -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir("/sys/class/hidraw") else {
+            return Vec::new();
+        };
+        let mut found: Vec<PathBuf> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                if !name.starts_with("hidraw") {
+                    return None;
+                }
+                let uevent = std::fs::read_to_string(entry.path().join("device/uevent")).ok()?;
+                let wanted = format!("HID_ID=0003:{VENDOR:08X}:{PRODUCT:08X}");
+                if !uevent.lines().any(|line| line == wanted) {
+                    return None;
+                }
+                Some(Path::new("/dev").join(name))
+            })
+            .collect();
+        found.sort_by_key(|node| node_number(node));
+        found
+    }
+
+    fn read(node: &Path, mut file: File, states: &Mutex<Vec<(PathBuf, RealBoomerangState)>>) {
+        // Correct 8-byte write for the unnumbered output report. Without the
+        // leading report ID, Linux sends SET_REPORT with report number 0x78.
+        if file.write_all(&ACTIVATION).is_err() {
+            return;
+        }
+        let mut buffer = [0u8; 64];
+        loop {
+            let count = match file.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let mut latest: Option<RealBoomerangState> = None;
+            for chunk in buffer[..count].chunks_exact(REPORT_LEN) {
+                latest = parse_report(chunk).or(latest);
+            }
+            let Some(state) = latest else {
+                continue;
+            };
+            if let Ok(mut list) = states.lock()
+                && let Some((_, current)) = list.iter_mut().find(|(path, _)| path == node)
+            {
+                *current = RealBoomerangState {
+                    permission_denied: false,
+                    ..state
+                };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(x: u8, y: u8, z: u8, b8: u8, b9: u8) -> [u8; 10] {
+        [x, y, z, 0xff, 0x0b, 0x07, 0xbe, 0x00, b8, b9]
+    }
+
+    #[test]
+    fn activation_report_matches_the_console_command() {
+        assert_eq!(
+            &ACTIVATION[1..],
+            &[0x00, 0x78, 0x00, 0x03, 0x00, 0x00, 0x00]
+        );
+    }
+
+    #[test]
+    fn parses_axes_from_the_measured_orientation() {
+        let table = parse_report(&report(127, 131, 174, 0, 0)).unwrap();
+        assert!((table.acceleration[0] - (-1.0 / 60.0)).abs() < 1e-4);
+        assert!((table.acceleration[1] - (3.0 / 60.0)).abs() < 1e-4);
+        assert!((table.acceleration[2] - (46.0 / 60.0)).abs() < 1e-4);
+        assert!(table.with_accelerometer);
+        assert!(!table.permission_denied);
+    }
+
+    #[test]
+    fn parses_measured_buttons_and_hat() {
+        let left_with_button_1 = parse_report(&report(166, 145, 137, 0x10, 0x00)).unwrap();
+        assert!(left_with_button_1.pressed("1"));
+        assert!(!left_with_button_1.pressed("2"));
+        assert_eq!(left_with_button_1.pressed_names(), vec!["1"]);
+
+        let right = parse_report(&report(81, 115, 141, 0x20, 0x00)).unwrap();
+        assert!(right.pressed("2"));
+        assert_eq!(right.pressed_names(), vec!["2"]);
+
+        let home = parse_report(&report(128, 121, 173, 0x00, 0x20)).unwrap();
+        assert!(home.pressed("home"));
+        assert_eq!(home.pressed_names(), vec!["home"]);
+
+        let hat_right = parse_report(&report(127, 131, 174, 0x03, 0x00)).unwrap();
+        assert_eq!(hat_right.hat, 3);
+        assert!(hat_right.pressed("right"));
+        assert!(!hat_right.pressed("left"));
+
+        let hat_diagonal = parse_report(&report(127, 131, 174, 0x02, 0x00)).unwrap();
+        assert!(hat_diagonal.pressed("up"));
+        assert!(hat_diagonal.pressed("right"));
+    }
+
+    #[test]
+    fn ignores_truncated_reports() {
+        assert!(parse_report(&[0u8; REPORT_LEN - 1]).is_none());
+    }
+}
