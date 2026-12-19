@@ -529,26 +529,6 @@ impl Session {
         installed: &[(u32, String)],
     ) -> Result<Self, StartError> {
         let storage = StoragePaths::from_root(crate::config::config_dir());
-        // Up to 0.4.0 the desktop wrote the save inside the extraction, in the cache. Copying it to
-        // the overlay takes the save out of the pruning's reach; the source stays, and the overlay
-        // is never overwritten. Failing here does not stop the game: the VFS still reads the old
-        // copy when the overlay does not have it.
-        if let Ok(id) = storage.content_id(path) {
-            match storage.migrate_legacy_package_writes(path, &id) {
-                Ok(bytes) if bytes > 0 => crate::logging!(
-                    crate::logging::Level::Info,
-                    "session",
-                    "{bytes} bytes of old saves copied from the cache to {}",
-                    storage.save_for(&id).display()
-                ),
-                Ok(_) => {}
-                Err(error) => crate::logging!(
-                    crate::logging::Level::Warning,
-                    "session",
-                    "could not copy the old saves from the cache: {error}"
-                ),
-            }
-        }
         Self::start_inner_with_storage(path, ports, serial, gpu, context, z_wheel, &storage, installed)
     }
 
@@ -588,6 +568,27 @@ impl Session {
     ) -> Result<Self, StartError> {
         // Path chosen in the frontend, before extracting: it is what identifies the content.
         let content = path;
+        // Up to 0.4.0 the desktop wrote the save inside the extraction, in the cache. Copying it to
+        // the overlay takes the save out of the pruning's reach; the source stays, and the overlay
+        // is never overwritten. Failing here does not stop the game: the VFS still reads the old
+        // copy when the overlay does not have it. It runs for every entry point — the desktop path
+        // used to do it before calling here.
+        if let Ok(id) = storage.content_id(path) {
+            match storage.migrate_legacy_package_writes(path, &id) {
+                Ok(bytes) if bytes > 0 => crate::logging!(
+                    crate::logging::Level::Info,
+                    "session",
+                    "{bytes} bytes of old saves copied from the cache to {}",
+                    storage.save_for(&id).display()
+                ),
+                Ok(_) => {}
+                Err(error) => crate::logging!(
+                    crate::logging::Level::Warning,
+                    "session",
+                    "could not copy the old saves from the cache: {error}"
+                ),
+            }
+        }
         let extracted;
         let path = match path.extension().and_then(|e| e.to_str()) {
             // `.7z` extracts through the same path: the unpacker is what tells the formats apart.
@@ -656,6 +657,9 @@ impl Session {
         let save_root = Some(storage.mod_saves());
         let cpu = SessionCpu::new().map_err(|e| StartError::NotLoadable(e.to_string()))?;
         let mut machine = Machine::new_with_storage_policy(cpu, module, root, storage, save_root, midi_policy);
+        // The `.mif` dependency list decides which console services the applet gets: the card
+        // slots (`fs:/card0/`) need `AEECLSID_CARD0_ACCESS` (`0x0101414E`).
+        machine.set_mif_classes(library::required_classes(path));
         // The list must exist before `run` and `create_applet`: the Z-Wheel enumerates it at boot.
         machine.set_installed_applets(installed.iter().cloned());
         // Before any drawing: see [`Machine::use_gpu`].

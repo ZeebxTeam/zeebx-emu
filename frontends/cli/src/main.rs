@@ -503,11 +503,12 @@ fn main() -> ExitCode {
                              [--trace[=filter]] [--serial=PATH] [--dump-heap]
                              [--dump-surfaces=DIR]
                              [--frames=N] [--probe=0xCLSID,...]
+                             [--card0=DIR] [--drive=NAME=DIR]   (mounted removable drive)
                              [--no-network] [--server=HOST[:PORT]] [--bridge]
                              [--ports=pad|keyboard|none,...] [--key-names=ms:name,...]"
             );
             eprintln!(
-                "     zeebx session <file.zip> [--seconds=N] [--keys=ms:button,...] [--dump=FRAME.bmp] [--shots=ms,...] [--gpu] [--serial=PATH] [--factory] [--no-end-of-life] [--no-transitions] [--scale=N] [--msaa=N] [--aniso=N] [--profile[=MS]] [--boomerang] [--motion=ms:x:y:z,...] [--wiimote] [--aspect=16:9]
+                "     zeebx session <file.zip> [--seconds=N] [--keys=ms:button,...] [--dump=FRAME.bmp] [--shots=ms,...] [--gpu] [--serial=PATH] [--factory] [--no-end-of-life] [--no-transitions] [--scale=N] [--msaa=N] [--aniso=N] [--profile[=MS]] [--boomerang] [--motion=ms:x:y:z,...] [--wiimote] [--aspect=16:9] [--card0=DIR] [--drive=NAME=DIR]
                              [--ports=pad,pad] [--dpad-on-axes] [--dump-surfaces=DIR]  (the window's session, without a window)"
             );
             eprintln!(
@@ -613,11 +614,47 @@ struct Options {
     installed: Vec<(u32, String)>,
 }
 
-/// Reads `1000:select,2000:down` and returns `(instant in ms, AVK code)`.
+/// Removable drives for the run: the ones in `settings.json`, plus `--card<N>=DIR` and
+/// `--drive=NAME=DIR` from the command line (a flag replaces the setting of the same name).
 ///
-/// The names are those of [`input::avk::by_name`]: `up`, `down`, `left`, `right`, `select`,
-/// `clr`, `star`, `pound` and the digits. Whatever is not recognized is dropped with a warning,
-/// because a script with one wrong key is still good for the others.
+/// `--card0=/media/eu/SD` mounts that folder as `fs:/card0/`, the console's first SD slot.
+fn drive_mounts() -> Vec<zeebx::storage::DriveMount> {
+    let mut drives = ui::settings::Settings::load().drive_mounts();
+    let mut apply = |name: &str, path: &str| {
+        let name = name.trim_matches('/');
+        if name.is_empty() || path.is_empty() {
+            return;
+        }
+        let drive = zeebx::storage::DriveMount {
+            name: name.to_string(),
+            path: std::path::PathBuf::from(path),
+            writable: true,
+        };
+        match drives
+            .iter_mut()
+            .find(|existing| existing.name.eq_ignore_ascii_case(name))
+        {
+            Some(existing) => *existing = drive,
+            None => drives.push(drive),
+        }
+    };
+    for arg in cli_args() {
+        if let Some(spec) = arg.strip_prefix("--drive=") {
+            if let Some((name, path)) = spec.split_once('=') {
+                apply(name, path);
+            }
+        } else if let Some(rest) = arg.strip_prefix("--card") {
+            if let Some((slot, path)) = rest.split_once('=')
+                && !slot.is_empty()
+                && slot.chars().all(|c| c.is_ascii_digit())
+            {
+                apply(&format!("card{slot}"), path);
+            }
+        }
+    }
+    drives
+}
+
 /// Reads `0xCLSID[:id][,...]`. Without an id, the module id is the class itself in hexadecimal.
 fn installed(list: &str) -> Vec<(u32, String)> {
     list
@@ -644,6 +681,11 @@ fn aspect_ratio_from_cli() -> Option<f32> {
         })
 }
 
+/// Reads `1000:select,2000:down` and returns `(instant in ms, AVK code)`.
+///
+/// The names are those of [`input::avk::by_name`]: `up`, `down`, `left`, `right`, `select`,
+/// `clr`, `star`, `pound` and the digits. Whatever is not recognized is dropped with a warning,
+/// because a script with one wrong key is still good for the others.
 fn keyboard(list: &str) -> Vec<(u32, u32)> {
     list
         .split(',')
@@ -751,7 +793,11 @@ fn run(path: &str, options: Options) -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_default();
-    let mut machine = Machine::new(DefaultBackend::new()?, module, root);
+    // Removable drives: `settings.json` plus `--card<N>=DIR` / `--drive=NAME=DIR`.
+    let mut storage = zeebx::storage::StoragePaths::from_root(zeebx::config::config_dir());
+    storage.drives = drive_mounts();
+    let mut machine = Machine::new_with_storage(DefaultBackend::new()?, module, root, &storage, None);
+    machine.set_mif_classes(library::required_classes(std::path::Path::new(path)));
     println!("files:     {}", machine.file_root().display());
     machine.set_tracing(tracing);
     machine.set_trace_filter(trace_filter);
@@ -1139,7 +1185,10 @@ fn bench_dynarmic(
         .parent()
         .map(std::path::Path::to_path_buf)
         .unwrap_or_default();
-    let mut machine = Machine::new(DynarmicCpu::new()?, module, root);
+    let mut storage = zeebx::storage::StoragePaths::from_root(zeebx::config::config_dir());
+    storage.drives = drive_mounts();
+    let mut machine = Machine::new_with_storage(DynarmicCpu::new()?, module, root, &storage, None);
+    machine.set_mif_classes(library::required_classes(path));
     machine.set_installed_applets(installed);
     let boot = machine.run(INSTRUCTION_BUDGET)?;
     if !matches!(boot, Outcome::Returned { code: 0 }) {
@@ -1334,6 +1383,9 @@ fn windowless_session(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let serial = serial.map(std::path::Path::new);
     let settings = ui::settings::Settings::load();
+    // Removable drives from the settings and the command line (`--card0=DIR`).
+    let mut storage = zeebx::storage::StoragePaths::from_root(zeebx::config::config_dir());
+    storage.drives = drive_mounts();
     let games = settings
         .roms_dir
         .as_deref()
@@ -1349,13 +1401,14 @@ fn windowless_session(
         (None, Some(_)) => [Some(bindings::Device::Boomerang), None],
         (None, None) => zeebx::DEFAULT_PORTS,
     };
-    let mut session = session::Session::start_with(
+    let mut session = session::Session::start_with_storage(
         std::path::Path::new(path),
         ports,
         serial,
         gpu,
         None,
         z_wheel,
+        &storage,
     )
     .map_err(|err| format!("{err:?}"))?;
     session.set_internal_resolution(scale);
@@ -1500,13 +1553,14 @@ fn windowless_session(
                 session.clock_ms()
             );
             let offset = session.clock_ms();
-            session = session::Session::start_with(
+            session = session::Session::start_with_storage(
                 std::path::Path::new(path),
                 zeebx::DEFAULT_PORTS,
                 serial,
                 gpu,
                 None,
                 z_wheel,
+                &storage,
             )
             .map_err(|err| format!("{err:?}"))?;
             session.set_internal_resolution(scale);

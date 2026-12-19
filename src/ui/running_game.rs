@@ -291,13 +291,17 @@ impl RunningGame {
                 .filter(|player| player.enabled)
                 .map(|player| player.device_kind)
         });
-        let session = Session::start_with(
+        // Removable drives from the settings sit at the top of `fs:/` (`fs:/card0/...`).
+        let mut storage = crate::storage::StoragePaths::from_root(crate::config::config_dir());
+        storage.drives = settings.drive_mounts();
+        let session = Session::start_with_storage(
             path,
             ports,
             opening.serial,
             settings.graphics.gpu_rasterizer,
             opening.gl,
             settings.z_wheel,
+            &storage,
         );
         let mut session = match session {
             Ok(session) => session,

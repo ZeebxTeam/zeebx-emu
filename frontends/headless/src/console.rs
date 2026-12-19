@@ -133,13 +133,17 @@ impl Console {
         zeebx::audio::soundfont::set_soundfont(self.settings.audio.soundfont.clone());
         zeebx::audio::soundfont::set_effects(self.settings.audio.midi_effects);
         let g = &self.settings.graphics;
-        let mut session = Session::start_with(
+        // Removable drives from `config.ini` sit at the top of `fs:/` (`fs:/card0/...`).
+        let mut storage = zeebx::storage::StoragePaths::from_root(zeebx::config::config_dir());
+        storage.drives = self.settings.drive_mounts();
+        let mut session = Session::start_with_storage(
             path,
             ports,
             None,
             g.gpu_rasterizer,
             self.gl.clone(),
             self.settings.z_wheel,
+            &storage,
         )
         .map_err(|error| error.to_string())?;
 

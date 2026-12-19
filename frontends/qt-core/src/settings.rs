@@ -88,6 +88,27 @@ pub mod qobject {
         #[cxx_name = "screenshotsInDefaultDir"]
         fn screenshots_in_default_dir(self: &SettingsModel) -> bool;
 
+        /// The folder mounted as `fs:/card<slot>/` (0..3, the console's SD card slots), or empty
+        /// when no card is mounted for that slot.
+        #[qinvokable]
+        #[cxx_name = "cardDir"]
+        fn card_dir(self: &SettingsModel, slot: i32) -> QString;
+
+        /// Chooses the folder the game sees as `fs:/card<slot>/`.
+        #[qinvokable]
+        #[cxx_name = "chooseCardDir"]
+        fn choose_card_dir(self: Pin<&mut SettingsModel>, slot: i32);
+
+        /// Unmounts `fs:/card<slot>/`: the guest path falls back to the device folder.
+        #[qinvokable]
+        #[cxx_name = "useDefaultCardDir"]
+        fn use_default_card_dir(self: Pin<&mut SettingsModel>, slot: i32);
+
+        /// The configured SD card folder for `slot` no longer exists.
+        #[qinvokable]
+        #[cxx_name = "cardDirMissing"]
+        fn card_dir_missing(self: &SettingsModel, slot: i32) -> bool;
+
         /// The `.sf2` bank for MIDI music as text: the chosen path, or the automatic search
         /// phrase.
         #[qinvokable]
@@ -810,6 +831,11 @@ fn choice<T: Copy>(options: &[T], index: i32) -> Option<T> {
     usize::try_from(index).ok().and_then(|i| options.get(i).copied())
 }
 
+/// Name of an SD card slot as the guest sees it (`card0`..`card3`).
+fn card_slot_name(slot: i32) -> Option<String> {
+    (0..4).contains(&slot).then(|| format!("card{slot}"))
+}
+
 impl qobject::SettingsModel {
     pub fn value(&self, key_id: &QString) -> QVariant {
         let key_id = String::from(key_id);
@@ -1155,6 +1181,68 @@ impl qobject::SettingsModel {
 
     pub fn screenshots_in_default_dir(&self) -> bool {
         self.with(|emu_core| emu_core.settings.screenshots_dir.is_none())
+    }
+
+    /// The folder mounted as `fs:/card<slot>/`, or empty when none is configured.
+    pub fn card_dir(&self, slot: i32) -> QString {
+        let Some(name) = card_slot_name(slot) else {
+            return QString::default();
+        };
+        self.with(|emu_core| {
+            let path = emu_core
+                .settings
+                .drives
+                .get(&name)
+                .map(|drive| drive.path.display().to_string())
+                .unwrap_or_default();
+            QString::from(&path)
+        })
+    }
+
+    pub fn choose_card_dir(mut self: Pin<&mut Self>, slot: i32) {
+        let Some(name) = card_slot_name(slot) else {
+            return;
+        };
+        let Some(dir) = rfd::FileDialog::new().pick_folder() else {
+            return;
+        };
+        self.with(|emu_core| {
+            emu_core.settings.drives.insert(
+                name,
+                settings::DriveSetting {
+                    path: dir,
+                    writable: true,
+                },
+            );
+            emu_core.save_settings();
+        });
+        self.as_mut().apply(Effect::default());
+    }
+
+    pub fn use_default_card_dir(mut self: Pin<&mut Self>, slot: i32) {
+        let Some(name) = card_slot_name(slot) else {
+            return;
+        };
+        self.with(|emu_core| {
+            emu_core.settings.drives.remove(&name);
+            emu_core.save_settings();
+        });
+        self.as_mut().apply(Effect::default());
+    }
+
+    pub fn card_dir_missing(&self, slot: i32) -> bool {
+        let Some(name) = card_slot_name(slot) else {
+            return false;
+        };
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .drives
+                .get(&name)
+                .is_some_and(|drive| {
+                    !drive.path.as_os_str().is_empty() && !drive.path.is_dir()
+                })
+        })
     }
 
     pub fn soundfont(&self) -> QString {
