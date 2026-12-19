@@ -246,6 +246,7 @@ mod linux {
     use std::collections::HashSet;
     use std::fs::{File, OpenOptions};
     use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
@@ -258,7 +259,12 @@ mod linux {
                 if opened.lock().is_ok_and(|a| a.contains(node)) {
                     continue;
                 }
-                match OpenOptions::new().read(true).write(true).open(node) {
+                match OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(node)
+                {
                     Ok(file) => {
                         if let Ok(mut list) = states.lock() {
                             list.retain(|(path, _)| path != node);
@@ -346,15 +352,40 @@ mod linux {
     fn read(node: &Path, mut file: File, states: &Mutex<Vec<(PathBuf, RealBoomerangState)>>) {
         // Correct 8-byte write for the unnumbered output report. Without the
         // leading report ID, Linux sends SET_REPORT with report number 0x78.
-        if file.write_all(&ACTIVATION).is_err() {
-            return;
+        // The node is O_NONBLOCK like the capture tools: a blocking write on a
+        // receiver with no OUT endpoint can wait on the control transfer.
+        let mut sent = 0;
+        let mut attempts = 0;
+        while sent < ACTIVATION.len() {
+            match file.write(&ACTIVATION[sent..]) {
+                Ok(0) => return,
+                Ok(count) => {
+                    sent += count;
+                    attempts = 0;
+                }
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) =>
+                {
+                    attempts += 1;
+                    if attempts >= 200 {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(_) => return,
+            }
         }
         let mut buffer = [0u8; 64];
         loop {
             let count = match file.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => count,
-                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) =>
+                {
+                    std::thread::sleep(Duration::from_millis(1));
+                    continue;
+                }
                 Err(_) => break,
             };
             let mut latest: Option<RealBoomerangState> = None;
