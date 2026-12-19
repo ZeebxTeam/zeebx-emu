@@ -297,7 +297,14 @@ impl DesktopInput {
             .map(|(index, _)| index)
             .collect();
         let order = boomerangs.iter().position(|&p| p == port)?;
-        self.real_boomerangs.state(order)
+        let state = self.real_boomerangs.state(order)?;
+        // An unreadable receiver must not steal a Boomerang port from a
+        // working Wii Remote. Choosing it explicitly still returns the
+        // denied state so the interface can offer the udev rule.
+        if state.permission_denied {
+            return None;
+        }
+        Some(state)
     }
 
     /// The motion sensor that feeds a port's Boomerang.

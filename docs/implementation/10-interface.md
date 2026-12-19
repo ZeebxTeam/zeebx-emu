@@ -248,4 +248,6 @@ zeebx run game.mod --seconds=6 --trace  # runs without a window and summarizes t
 | `--keys=SCRIPT` | input without a window |
 | `--window` | the old `minifb` window |
 | `zeebx session <zip> --boomerang --motion=ms:x:y:z` | the window session with a scripted Boomerang |
+| `zeebx session <zip> --boomerang --real-boomerang` | the window session fed by the real receiver |
 | `zeebx wiimote` | the live Wii Remote |
+| `zeebx boomerang` | the live real Boomerang receiver |

@@ -77,7 +77,7 @@ The full design is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Most ROMs run without problems; some games may hang before starting up or while running.
 
-Games that use the Boomerang can be played with a controller compatible with motion controls, such as Wii Remote, 
+Games that use the Boomerang can be played with a real Boomerang receiver (`15a2:0003`) or with a controller compatible with motion controls, such as Wii Remote, 
 Nintendo Switch Pro Controller, Dualshock 4, Dualsense, etc.
 
 3D games support experimental resolution features, and can reach resolutions of up to 4K in 16:9.

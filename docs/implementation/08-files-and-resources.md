@@ -16,7 +16,8 @@ SDK's (whose ClassIDs we know from the `.bid` files), the simulator's system mod
 OpenZeebo homebrew and the console titles.
 
 The section index has `n + 1` offsets — each section runs from `offs[i]` to `offs[i+1]`, and the
-last value is the file size. The applet record is **20 bytes** and starts with the `AEECLSID`; in
+last value closes the last section; a footer may follow it (for example `274214.mif` has 20 trailing
+bytes). The applet record is **20 bytes** and starts with the `AEECLSID`; in
 every applet `.mif` examined there is exactly one section of that size.
 
 The rule was validated against values known from another source: `mediaplayer.mif` returns

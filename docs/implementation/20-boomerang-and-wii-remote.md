@@ -160,15 +160,20 @@ SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_ACCELEROMETER}=="1", TAG+="ua
 
 The preview offers a button, "Unlock the sensor", that does this through `pkexec`: the system's
 password window appears once, and a single command writes
-`/etc/udev/rules.d/70-zeebx-sensores.rules`, reloads the rules and re-runs the input devices
-through them (`udevadm trigger --action=change`), which gives the ACL to the sensors already
-plugged in. The number 70 comes before `73-seat-late.rules`, which is what applies `uaccess`.
-Reading a sensor without permission is retried every second, so it comes back on its own, without
-reconnecting the controller. If `pkexec` fails (no password agent, password refused), the rule is
-shown to be created by hand.
+`/etc/udev/rules.d/70-zeebx-sensores.rules`, reloads the rules and re-runs the input and hidraw
+devices through them (`udevadm trigger --action=change`), which gives the ACL to the sensors and
+the receiver already plugged in. The number 70 comes before `73-seat-late.rules`, which is what
+applies `uaccess`. Reading a sensor without permission is retried every second, so it comes back
+on its own, without reconnecting the controller. If `pkexec` fails (no password agent, password
+refused), the rule is shown to be created by hand. The rule has both lines:
 
-With no controller chosen, what held before still holds: the first Wii Remote to the first
-Boomerang.
+```
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_ACCELEROMETER}=="1", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="15a2", ATTRS{idProduct}=="0003", TAG+="uaccess"
+```
+
+With no controller chosen, the real Boomerang receiver comes first when it is readable; otherwise
+the first Wii Remote goes to the first Boomerang.
 
 ### The Wii Remote is a mappable controller
 
@@ -177,8 +182,7 @@ keyboard mapping — as a Z-Pad it only had the d-pad and two buttons. Now the b
 like gilrs's (`WiiUp`, `WiiA`, `Wii1`, `WiiPlus`, `WiiHome`…), capturable on the controls screen,
 and choosing it brings the typical mapping: d-pad on the d-pad, 1 and A on button 1, 2 and B on
 button 2, minus and plus on buttons 3 and 4, HOME on HOME. Whoever had already chosen it gets that
-mapping the first time the emulator opens. The fixed table remained only for the Boomerang with no
-controller chosen.
+mapping the first time the emulator opens. The fixed table remained for the Wii Remote and the real Boomerang with no controller chosen.
 
 ## 7. Tools
 
@@ -211,4 +215,6 @@ also used automatically when it is connected and no controller is chosen.
 
 The hidraw node is normally `0600 root:root`. The "Unlock the sensor" action writes both the
 accelerometer evdev rule and the hidraw rule for `15a2:0003`; until it is applied,
-`PortSensor::describe` and `zeebx controls` show the permission warning and the rule.
+`PortSensor::describe` and `zeebx controls` show the permission warning and the rule. An
+unreadable receiver is skipped by automatic selection so a Wii Remote can still drive the port;
+choosing `Real Boomerang 1` explicitly shows the permission warning.
