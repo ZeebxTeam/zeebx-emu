@@ -9,7 +9,7 @@
 //!   no OUT endpoint, Linux's `hidraw` write takes the first byte as the
 //!   report number. The 8-byte write is therefore `00` + the 7-byte report.
 //!
-//! Activated reports are 10 bytes: X, Y, Z (center 0x80, about 60 units per g),
+//! Activated reports are 10 bytes: X, Y, Z (center 0x80, about 45.3 units per g),
 //! metadata/counter, then the generic HID hat and 12 buttons in the last two
 //! bytes. The real receiver's frame already matches the emulator's Boomerang
 //! frame (X = length, Z = face normal), so axes are passed through.
@@ -35,8 +35,13 @@ pub const REPORT_LEN: usize = 10;
 /// HID report descriptor sends the accelerometer centered at 0x80.
 pub const CENTER: f32 = 128.0;
 
-/// Measured scale of the receiver: about 60 units per g (the games use 60).
-pub const UNITS_PER_G: f32 = 60.0;
+/// Measured scale of the receiver: about 45.3 units per g, the median gravity magnitude of the
+/// marked capture. The old 60 came from the games' packet units and left gravity at 0.77 g, which
+/// kept steering short of full travel and made Crash Nitro Kart's calibration fragile.
+pub const UNITS_PER_G: f32 = 45.3;
+
+/// [`UNITS_PER_G`] in thousandths, for the saved calibration.
+pub const UNITS_PER_G_MG: i32 = 45_300;
 
 /// 8-byte write to Linux hidraw: Report ID 0 followed by the 7-byte activation
 /// report `00 78 00 03 00 00 00`.
@@ -163,6 +168,52 @@ impl RealBoomerangState {
         }
         out.extend(self.directions().iter().map(|d| (*d).to_string()));
         out
+    }
+}
+
+/// Low-pass and hysteresis on the accelerometer, to keep the small report jitter from looking like
+/// motion while the controller is being held still for calibration, without adding noticeable lag
+/// when the controller is actually tilted.
+pub struct MotionFilter {
+    smooth: [f32; 3],
+    published: [f32; 3],
+    ready: bool,
+}
+
+impl MotionFilter {
+    /// Exponential smoothing per report; at 125 Hz the response is about 50 ms.
+    const ALPHA: f32 = 0.35;
+    /// Output only moves when the smoothed value differs by more than about one raw count.
+    const HYSTERESIS_G: f32 = 0.02;
+
+    pub fn new() -> Self {
+        Self {
+            smooth: [0.0, 0.0, 1.0],
+            published: [0.0, 0.0, 1.0],
+            ready: false,
+        }
+    }
+
+    pub fn update(&mut self, raw: [f32; 3]) -> [f32; 3] {
+        if !self.ready {
+            self.smooth = raw;
+            self.published = raw;
+            self.ready = true;
+            return raw;
+        }
+        for axis in 0..3 {
+            self.smooth[axis] += (raw[axis] - self.smooth[axis]) * Self::ALPHA;
+            if (self.smooth[axis] - self.published[axis]).abs() > Self::HYSTERESIS_G {
+                self.published[axis] = self.smooth[axis];
+            }
+        }
+        self.published
+    }
+}
+
+impl Default for MotionFilter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -376,6 +427,7 @@ mod linux {
             }
         }
         let mut buffer = [0u8; 64];
+        let mut filter = MotionFilter::new();
         loop {
             let count = match file.read(&mut buffer) {
                 Ok(0) => break,
@@ -390,7 +442,10 @@ mod linux {
             };
             let mut latest: Option<RealBoomerangState> = None;
             for chunk in buffer[..count].chunks_exact(REPORT_LEN) {
-                latest = parse_report(chunk).or(latest);
+                if let Some(mut parsed) = parse_report(chunk) {
+                    parsed.acceleration = filter.update(parsed.acceleration);
+                    latest = Some(parsed);
+                }
             }
             let Some(state) = latest else {
                 continue;
@@ -426,11 +481,34 @@ mod tests {
     #[test]
     fn parses_axes_from_the_measured_orientation() {
         let table = parse_report(&report(127, 131, 174, 0, 0)).unwrap();
-        assert!((table.acceleration[0] - (-1.0 / 60.0)).abs() < 1e-4);
-        assert!((table.acceleration[1] - (3.0 / 60.0)).abs() < 1e-4);
-        assert!((table.acceleration[2] - (46.0 / 60.0)).abs() < 1e-4);
+        assert!((table.acceleration[0] - (-1.0 / 45.3)).abs() < 1e-4);
+        assert!((table.acceleration[1] - (3.0 / 45.3)).abs() < 1e-4);
+        assert!((table.acceleration[2] - (46.0 / 45.3)).abs() < 1e-4);
+        let magnitude = (table.acceleration[0].powi(2)
+            + table.acceleration[1].powi(2)
+            + table.acceleration[2].powi(2))
+        .sqrt();
+        assert!(
+            (magnitude - 1.0).abs() < 0.03,
+            "measured gravity: {magnitude}"
+        );
         assert!(table.with_accelerometer);
         assert!(!table.permission_denied);
+    }
+
+    #[test]
+    fn the_motion_filter_ignores_jitter_and_follows_a_tilt() {
+        let mut filter = MotionFilter::new();
+        assert_eq!(filter.update([0.0, 0.0, 1.0]), [0.0, 0.0, 1.0]);
+        for i in 0..20 {
+            let jitter = if i % 2 == 0 { 0.015 } else { -0.015 };
+            assert_eq!(filter.update([jitter, jitter, 1.0]), [0.0, 0.0, 1.0]);
+        }
+        for _ in 0..20 {
+            let _ = filter.update([0.7, 0.0, 0.7]);
+        }
+        let [x, _, z] = filter.update([0.7, 0.0, 0.7]);
+        assert!(x > 0.6 && z < 0.8, "tilt was not followed: {x} {z}");
     }
 
     #[test]

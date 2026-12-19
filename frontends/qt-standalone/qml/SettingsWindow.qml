@@ -741,18 +741,32 @@ ApplicationWindow {
                                 horizontalAlignment: Text.AlignHCenter
                                 text: window.tr("controls.boomerang.real_mode_missing")
                             }
-                            Item {
+                            RowLayout {
                                 Layout.alignment: Qt.AlignHCenter
-                                Layout.preferredWidth: 360
-                                Layout.preferredHeight: 324
+                                spacing: 12
 
-                                Image {
-                                    anchors.centerIn: parent
-                                    width: 360
-                                    fillMode: Image.PreserveAspectFit
-                                    source: "qrc:/zeebx/boomerang.png"
-                                    rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
-                                    smooth: true
+                                // The 2D steering view (face-on): its rotation follows the wheel.
+                                Item {
+                                    Layout.preferredWidth: 220
+                                    Layout.preferredHeight: 198
+
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 220
+                                        fillMode: Image.PreserveAspectFit
+                                        source: "qrc:/zeebx/boomerang.png"
+                                        rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
+                                        smooth: true
+                                    }
+                                }
+                                // The same texture in a 3D projection: pitch and roll show the
+                                // accelerometer axes that the 2D steering angle leaves out.
+                                Boomerang3D {
+                                    Layout.preferredWidth: 280
+                                    Layout.preferredHeight: 250
+                                    ax: window.dependsOn([controlsTab.tick], cfg.motionX())
+                                    ay: window.dependsOn([controlsTab.tick], cfg.motionY())
+                                    az: window.dependsOn([controlsTab.tick], cfg.motionZ())
                                 }
                             }
                             Label {

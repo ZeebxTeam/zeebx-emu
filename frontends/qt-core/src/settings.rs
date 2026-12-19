@@ -413,6 +413,19 @@ pub mod qobject {
         #[qinvokable]
         fn rotation(self: &SettingsModel) -> f64;
 
+        /// The calibrated acceleration of the port in g, for the 3D preview.
+        #[qinvokable]
+        #[cxx_name = "motionX"]
+        fn motion_x(self: &SettingsModel) -> f64;
+
+        #[qinvokable]
+        #[cxx_name = "motionY"]
+        fn motion_y(self: &SettingsModel) -> f64;
+
+        #[qinvokable]
+        #[cxx_name = "motionZ"]
+        fn motion_z(self: &SettingsModel) -> f64;
+
         #[qinvokable]
         fn calibrating(self: &SettingsModel) -> bool;
 
@@ -2483,9 +2496,9 @@ impl qobject::SettingsModel {
                 .into_iter()
                 .filter(|name| Pad::button_by_name(name).is_some_and(|i| pad.is_down(i)))
                 .collect();
-            let wheel_angle = x.atan2(y).to_degrees();
+            let wheel_angle = -x.atan2(y).to_degrees();
             QString::from(&format!(
-                "x {x:+.2}  y {y:+.2}  z {z:+.2} g   ⟲ {wheel_angle:+.0}°  {}",
+                "x {x:+.2}  y {y:+.2}  z {z:+.2} g   ⟳ {wheel_angle:+.0}°  {}",
                 names.join(" ")
             ))
         })
@@ -2501,8 +2514,41 @@ impl qobject::SettingsModel {
                 .host_input
                 .port_motion(&emu_core.settings.controls, port);
             let in_plane = (x * x + y * y).sqrt();
-            let rotation = x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
+            let rotation = -x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
             f64::from(rotation).to_degrees()
+        })
+    }
+
+    pub fn motion_x(&self) -> f64 {
+        let port = self.port();
+        self.with(|emu_core| {
+            f64::from(
+                emu_core
+                    .host_input
+                    .port_motion(&emu_core.settings.controls, port)[0],
+            )
+        })
+    }
+
+    pub fn motion_y(&self) -> f64 {
+        let port = self.port();
+        self.with(|emu_core| {
+            f64::from(
+                emu_core
+                    .host_input
+                    .port_motion(&emu_core.settings.controls, port)[1],
+            )
+        })
+    }
+
+    pub fn motion_z(&self) -> f64 {
+        let port = self.port();
+        self.with(|emu_core| {
+            f64::from(
+                emu_core
+                    .host_input
+                    .port_motion(&emu_core.settings.controls, port)[2],
+            )
         })
     }
 

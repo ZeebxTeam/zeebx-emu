@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::input::bindings::{Controls, Device, Source};
+use crate::input::bindings::{Controls, Device, MotionCalibration, Source};
 use crate::input::gamepads::Gamepads;
 use crate::input::real_boomerang::{RealBoomerangState, RealBoomerangs};
 use crate::input::sensors::{SensorState, Sensors};
@@ -319,9 +319,21 @@ impl DesktopInput {
         let Some(raw) = sensor.acceleration() else {
             return AT_REST;
         };
-        let [x, y, z] = controls
-            .player(port)
-            .map_or(raw, |player| player.motion_calibration.apply(raw));
+        let [x, y, z] = controls.player(port).map_or(raw, |player| {
+            let calibration = player.motion_calibration;
+            let raw = if matches!(sensor, PortSensor::RealBoomerang(_))
+                && calibration != MotionCalibration::default()
+                && calibration.units_per_g_mg == 0
+            {
+                // A calibration saved before the receiver's units were corrected was computed
+                // with 60 units/g. Feed it the same scale so it still maps rest to 1 g.
+                let legacy = crate::input::real_boomerang::UNITS_PER_G / 60.0;
+                [raw[0] * legacy, raw[1] * legacy, raw[2] * legacy]
+            } else {
+                raw
+            };
+            calibration.apply(raw)
+        });
         match sensor {
             PortSensor::RealBoomerang(_) => [x, y, z],
             PortSensor::Wiimote(_) => [y, x, z],

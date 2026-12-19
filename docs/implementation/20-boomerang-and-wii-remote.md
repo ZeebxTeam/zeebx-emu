@@ -116,6 +116,18 @@ outside that is ignored. Calibrated sideways, the offset was 1 g: CNK saw double
 and never left the calibration screen. The games still run their own calibration on top of this
 one.
 
+The receiver's measured scale is **45.3 raw counts per g** (median gravity magnitude of the marked
+capture), not the games' 60 packet units per g. With the old 60 the default reading was 0.77 g:
+steering right reached only about four fifths of the travel, and CNK's calibration had little
+margin. `parse_report` now converts with 45.3 and the packet still emits the games' 60 units/g, so
+an uncalibrated receiver rests at 1 g. A saved calibration from before the fix carries
+`units_per_g_mg = 0` and is fed the legacy 60-unit scale when applied.
+
+The real receiver's reader also runs a low-pass (`ALPHA 0.35`, about 50 ms at 125 Hz) and an output
+hysteresis (`0.02 g`, about one raw count) so report jitter does not look like motion while the
+controller is held still. The calibration notice adds hysteresis to its "still" state (0.05 g to
+enter, 0.09 g to leave); the game still decides when calibration is done.
+
 ### The calibration notice
 
 An optional toast in the corner of the game window shows the Boomerang tilting and whether the
@@ -206,12 +218,15 @@ the first byte of a write as the report number; the write has to be 8 bytes with
 `00 00 78 00 03 00 00 00`. Sending the 7 bytes directly makes the kernel emit `SET_REPORT` with
 report number `0x78`, and the receiver does not answer.
 
-After activation, bytes 0–2 are the accelerometer X/Y/Z (center `0x80`, about 60 units/g), byte 3
+After activation, bytes 0–2 are the accelerometer X/Y/Z (center `0x80`, about 45.3 raw units/g), byte 3
 is the inverted button byte, bytes 4–6 are player/type metadata and the counter, and bytes 8–9 are
 the generic HID hat and 12 buttons. The real Boomerang's X/Y/Z are already in the emulator's
 Boomerang frame of reference (X = length, Z = face normal), so they pass straight through; the
 buttons map to `Boomerang1`, `Boomerang2`, `BoomerangHome` and the D-pad. In the controls screen
-the receiver appears as `Real Boomerang 1`. On a port whose console device is `Boomerang`, the
+the receiver appears as `Real Boomerang 1`. The 2D steering view turns clockwise on a right turn
+(the old sign was inverted), and beside it the same texture is projected in 3D from the three
+accelerometer axes: pitch and roll foreshorten the card while the reference gameplay grip stays
+upright. On a port whose console device is `Boomerang`, the
 `Real Boomerang mode` checkbox selects the first receiver (preferring a readable one) and
 unchecking it returns the port to keyboard only; choosing `Real Boomerang 1` in the controller list
 does the same.

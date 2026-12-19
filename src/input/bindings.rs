@@ -238,6 +238,10 @@ pub struct MotionCalibration {
     /// How much the sensor measures for 1 g, in mg.
     #[serde(rename = "escala_mg")]
     pub scale_mg: i32,
+    /// Raw units per g used when the calibration was taken, in mg. Zero is the legacy save
+    /// (60_000 for the real Boomerang), converted when it is applied to the current units.
+    #[serde(default)]
+    pub units_per_g_mg: i32,
 }
 
 impl Default for MotionCalibration {
@@ -245,6 +249,7 @@ impl Default for MotionCalibration {
         Self {
             zero_mg: [0; 3],
             scale_mg: 1000,
+            units_per_g_mg: 0,
         }
     }
 }
@@ -263,6 +268,7 @@ impl MotionCalibration {
         let calibration = Self {
             zero_mg: zero.map(|v| (v * 1000.0).round() as i32),
             scale_mg: (scale * 1000.0).round() as i32,
+            units_per_g_mg: crate::input::real_boomerang::UNITS_PER_G_MG,
         };
         (stopped[2] > 0.0 && calibration.is_plausible()).then_some(calibration)
     }
@@ -270,7 +276,9 @@ impl MotionCalibration {
     /// Whether the calibration only corrects what a sensor gets wrong. One saved on its side,
     /// from before this check existed, does not count.
     pub fn is_plausible(&self) -> bool {
-        self.zero_mg.iter().all(|d| d.abs() <= Self::MAX_DEVIATION_MG)
+        self.zero_mg
+            .iter()
+            .all(|d| d.abs() <= Self::MAX_DEVIATION_MG)
             && (500..=2000).contains(&self.scale_mg)
     }
 
@@ -673,7 +681,11 @@ impl Player {
 
     /// Binds `source` to one direction of `axis`, without repeating what is already there.
     pub fn bind_axis_key(&mut self, axis: &str, positive: bool, source: Source) {
-        let sources = self.axis_keys.entry(axis.to_string()).or_default().sources_mut(positive);
+        let sources = self
+            .axis_keys
+            .entry(axis.to_string())
+            .or_default()
+            .sources_mut(positive);
         if !sources.contains(&source) {
             sources.push(source);
         }
@@ -868,13 +880,14 @@ impl Player {
     /// The Wii Remote's buttons were added on their own to the port's keyboard ones, and the saved
     /// mapping had none. Without this, the update would leave the controller mute.
     fn migrate_wiimote_buttons(&mut self) {
-        let wiimote = self
-            .device
-            .as_deref()
-            .is_some_and(|device_name| crate::input::wiimote::Wiimotes::index_of_name(device_name).is_some());
-        let has_wiimote_button = self.buttons.values().flatten().any(|source| {
-            matches!(source, Source::Button { name } if name.starts_with("Wii"))
+        let wiimote = self.device.as_deref().is_some_and(|device_name| {
+            crate::input::wiimote::Wiimotes::index_of_name(device_name).is_some()
         });
+        let has_wiimote_button = self
+            .buttons
+            .values()
+            .flatten()
+            .any(|source| matches!(source, Source::Button { name } if name.starts_with("Wii")));
         if wiimote && !has_wiimote_button {
             self.add_wiimote_buttons();
         }
@@ -923,7 +936,10 @@ mod tests {
         assert_eq!(boomerang.device_kind, Device::Boomerang);
 
         boomerang.switch_controller(None);
-        assert_eq!(boomerang.device, None, "without a controller, back to the plain keyboard");
+        assert_eq!(
+            boomerang.device, None,
+            "without a controller, back to the plain keyboard"
+        );
         assert!(boomerang.enabled);
     }
 
@@ -931,7 +947,10 @@ mod tests {
     fn calibration_maps_rest_to_one_g_up() {
         let calibration = MotionCalibration::from_rest([0.02, -0.05, 1.14]).unwrap();
         let [x, y, z] = calibration.apply([0.02, -0.05, 1.14]);
-        assert!(x.abs() < 0.01 && y.abs() < 0.01 && (z - 1.0).abs() < 0.01, "{x} {y} {z}");
+        assert!(
+            x.abs() < 0.01 && y.abs() < 0.01 && (z - 1.0).abs() < 0.01,
+            "{x} {y} {z}"
+        );
     }
 
     /// Calibrated on its side, the offset would be 1 g: refused, and one saved that way is
@@ -942,6 +961,7 @@ mod tests {
         let saved = MotionCalibration {
             zero_mg: [-1002, 5, -906],
             scale_mg: 1007,
+            ..Default::default()
         };
         assert_eq!(saved.apply([0.0, 0.0, 1.13]), [0.0, 0.0, 1.13]);
     }
@@ -1061,10 +1081,18 @@ mod tests {
             origins.retain(|origin| !matches!(origin, Source::Button { .. }));
             origins.push(source);
         }
-        assert_eq!(old.button_sources("b2"), [Source::button("East")], "the starting point");
+        assert_eq!(
+            old.button_sources("b2"),
+            [Source::button("East")],
+            "the starting point"
+        );
 
         old.migrate_action_buttons();
-        assert_eq!(old.button_sources("b2"), [Source::button("West")], "east leaves b2");
+        assert_eq!(
+            old.button_sources("b2"),
+            [Source::button("West")],
+            "east leaves b2"
+        );
         assert_eq!(old.button_sources("b3"), [Source::button("North")]);
         assert_eq!(old.button_sources("b4"), [Source::button("East")]);
         assert_eq!(old.button_sources("b1"), [Source::button("South")]);
@@ -1091,7 +1119,6 @@ mod tests {
         assert!(!create.sources("b2").contains(&Source::button("East")));
         assert!(create.sources("b4").contains(&Source::button("East")));
     }
-
 
     /// The request of issue #39, on the standalone side: it is the setting the user turns on in
     /// the screen.
@@ -1351,7 +1378,9 @@ mod tests {
             ..Player::default()
         };
         mapped.bind("b1", Source::button("WiiB"));
-        let mut controls = Controls { players: vec![mapped] };
+        let mut controls = Controls {
+            players: vec![mapped],
+        };
         controls.adopt();
         assert!(!controls.players[0].buttons["up"].contains(&Source::button("WiiUp")));
     }
@@ -1380,10 +1409,19 @@ mod tests {
     #[test]
     fn a_key_pushes_the_stick_all_the_way() {
         let player = with_stick_keys(Player::default());
-        assert_eq!(player.pad(held(&["L"]), |_| None).axes[0], input::AXIS_RANGE);
-        assert_eq!(player.pad(held(&["J"]), |_| None).axes[0], -input::AXIS_RANGE);
+        assert_eq!(
+            player.pad(held(&["L"]), |_| None).axes[0],
+            input::AXIS_RANGE
+        );
+        assert_eq!(
+            player.pad(held(&["J"]), |_| None).axes[0],
+            -input::AXIS_RANGE
+        );
         // The keys are bound in the console's terms: up is the negative `Y`, as on the device.
-        assert_eq!(player.pad(held(&["I"]), |_| None).axes[1], -input::AXIS_RANGE);
+        assert_eq!(
+            player.pad(held(&["I"]), |_| None).axes[1],
+            -input::AXIS_RANGE
+        );
         assert_eq!(player.pad(held(&[]), |_| None).axes, [0; 4]);
     }
 
@@ -1396,8 +1434,14 @@ mod tests {
     #[test]
     fn the_key_beats_the_stick_and_the_stick_is_back_without_it() {
         let player = with_stick_keys(Player::with_gamepad("Controle".into()));
-        assert_eq!(player.pad(held(&["J"]), left_stick_x(0.5)).axes[0], -input::AXIS_RANGE);
-        assert_eq!(player.pad(held(&[]), left_stick_x(0.5)).axes[0], input::AXIS_RANGE / 2);
+        assert_eq!(
+            player.pad(held(&["J"]), left_stick_x(0.5)).axes[0],
+            -input::AXIS_RANGE
+        );
+        assert_eq!(
+            player.pad(held(&[]), left_stick_x(0.5)).axes[0],
+            input::AXIS_RANGE / 2
+        );
     }
 
     /// Both directions at once is a stick at rest — and it says so over the real stick, because
@@ -1425,8 +1469,14 @@ mod tests {
     fn the_modifier_shortens_the_keys_and_not_the_stick() {
         let mut player = with_stick_keys(Player::with_gamepad("Controle".into()));
         player.bind(ANALOG_MODIFIER, Source::key("B"));
-        assert_eq!(player.pad(held(&["L", "B"]), |_| None).axes[0], input::AXIS_RANGE / 2);
-        assert_eq!(player.pad(held(&["B"]), left_stick_x(0.5)).axes[0], input::AXIS_RANGE / 2);
+        assert_eq!(
+            player.pad(held(&["L", "B"]), |_| None).axes[0],
+            input::AXIS_RANGE / 2
+        );
+        assert_eq!(
+            player.pad(held(&["B"]), left_stick_x(0.5)).axes[0],
+            input::AXIS_RANGE / 2
+        );
         let diagonal = player.pad(held(&["L", "I", "B"]), |_| None);
         assert_eq!((diagonal.axes[0], diagonal.axes[1]), (64, -64));
     }
@@ -1436,7 +1486,10 @@ mod tests {
         let mut player = with_stick_keys(Player::default());
         player.bind(ANALOG_MODIFIER, Source::key("B"));
         player.analog_modifier_percent = 25;
-        assert_eq!(player.pad(held(&["L", "B"]), |_| None).axes[0], input::AXIS_RANGE / 4);
+        assert_eq!(
+            player.pad(held(&["L", "B"]), |_| None).axes[0],
+            input::AXIS_RANGE / 4
+        );
     }
 
     #[test]
@@ -1452,8 +1505,14 @@ mod tests {
     fn the_keys_win_over_the_dpad_mirror() {
         let mut player = with_stick_keys(Player::default());
         player.dpad_to_axes = true;
-        assert_eq!(player.pad(held(&["ArrowRight"]), |_| None).axes[0], input::AXIS_RANGE);
-        assert_eq!(player.pad(held(&["ArrowRight", "J"]), |_| None).axes[0], -input::AXIS_RANGE);
+        assert_eq!(
+            player.pad(held(&["ArrowRight"]), |_| None).axes[0],
+            input::AXIS_RANGE
+        );
+        assert_eq!(
+            player.pad(held(&["ArrowRight", "J"]), |_| None).axes[0],
+            -input::AXIS_RANGE
+        );
     }
 
     /// A `settings.json` written before the field existed opens with no axis keys and the
@@ -1480,7 +1539,10 @@ mod tests {
         player.bind_entry("axis:rz-", Source::button("North"));
         player.bind_entry(ANALOG_MODIFIER, Source::key("B"));
         assert_eq!(player.axis_key_sources("x", true), [Source::key("L")]);
-        assert_eq!(player.axis_key_sources("rz", false), [Source::button("North")]);
+        assert_eq!(
+            player.axis_key_sources("rz", false),
+            [Source::button("North")]
+        );
         assert_eq!(player.entry_sources("axis:x+"), [Source::key("L")]);
         assert_eq!(player.entry_sources(ANALOG_MODIFIER), [Source::key("B")]);
         assert!(!player.buttons.contains_key("axis:x+"));
