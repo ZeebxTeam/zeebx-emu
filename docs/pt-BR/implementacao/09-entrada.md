@@ -428,8 +428,15 @@ A porta ainda precisa dizer que o console vê o Dragon (`device_kind = Controlle
 do host precisa ser `Zeebo Dragon (1eaa:0135)`. Um arquivo de configuração com o nome antigo do
 sistema, `My Power Usb Game Pad`, é migrado para o nome novo ao carregar; uma escolha de Boomerang
 não é tocada. `zeebx controls` imprime nome do sistema, VID:PID e fonte do mapeamento de cada
-controle ligado. Ainda não medido: Z-Pad (`1a5c:3033`), backends Windows/macOS, dois Dragões ao
-mesmo tempo e rumble (o aparelho capturado não expõe `EV_FF`).
+controle ligado. Na janela de configurações, escolher Z-Pad ou Dragon na porta troca o desenho do
+controle entre `assets/controller.png` e `assets/dragon.png`. Os dois moram num palco comum de
+`1425×1117`: o Dragon é a referência em 100% e o Z-Pad fica em 85,6% da altura dele (escala 0,901,
+deslocamento -8,5,-21,3), o ajuste por mínimos quadrados dos centros dos controles; botões de face
+e analógicos ficam próximos em tamanho, enquanto o direcional do Z-Pad continua ~19% maior. Cada
+arte tem o seu mapa (`assets/controller-map.svg` e `assets/dragon-map.svg`) porque os leiautes
+diferem; no Dragon o ombro direito foi 2 px para baixo na arte para alinhar com o esquerdo. Ainda
+não medido: Z-Pad (`1a5c:3033`), backends Windows/macOS, dois Dragões ao mesmo tempo e rumble (o
+aparelho capturado não expõe `EV_FF`).
 
 Na linha de comando: `--portas=dragon,teclado`. Na interface, cada porta tem sua aba de
 mapeamento. Só a primeira porta nasce ligada — um arquivo de configuração escrito antes das

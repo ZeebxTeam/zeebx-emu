@@ -505,9 +505,16 @@ for the Dragon — that is specific to the Boomerang receiver (`15a2:0003`).
 The port must still say the console sees the Dragon (`device_kind = Controller`) and the host
 device must be `Zeebo Dragon (1eaa:0135)`. A settings file that stored the old system name
 `My Power Usb Game Pad` is migrated to the new mapping name on load; a Boomerang selection is not
-touched. `zeebx controls` prints system name, VID:PID and mapping source for each connected
-controller. Not measured yet: Z-Pad (`1a5c:3033`), Windows/macOS backends, two Dragons at once,
-and rumble (the captured device exposes no `EV_FF`).
+controller. `zeebx controls` prints system name, VID:PID and mapping source for each connected
+controller. In the settings window, choosing Z-Pad or Dragon in the port switches the controller
+drawing between `assets/controller.png` and `assets/dragon.png`. Both live on one shared
+`1425×1117` stage: the Dragon is the 100% reference and the Z-Pad is 85.6% of its height
+(scale 0.901, translated by -8.5,-21.3), the least-squares fit of the control centres; the face
+buttons and analog sticks end up close in size, while the Z-Pad D-pad stays about 19% larger.
+Each art has its own map (`assets/controller-map.svg` and `assets/dragon-map.svg`) because their
+layouts differ; the Dragon's right shoulder tab was moved 2 px down in the art to align with the
+left. Not measured yet: Z-Pad (`1a5c:3033`), Windows/macOS backends, two Dragons at once, and
+rumble (the captured device exposes no `EV_FF`).
 
 On the command line: `--ports=dragon,keyboard`. In the interface, each port has its own mapping
 tab. Only the first port starts connected — a configuration file written before ports existed
