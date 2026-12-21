@@ -393,6 +393,44 @@ Cada porta pode ter um destes aparelhos:
 Os UIDs e os pares são do `hid_devices.cfg` do console, como o resto da tabela. Z-Pad e Dragon só
 diferem pelo par VID/PID, que os jogos da Boomerang Sports usam para escolher o tratamento.
 
+### O Dragon real no Linux (`1eaa:0135`)
+
+Medido num controle físico em `/dev/input/event12` (`os_name = "My Power Usb Game Pad"`,
+`Version=0110`, bus 3): o kernel expõe botões `BTN_JOYSTICK..BTN_BASE6` (288–299), eixos
+`ABS_X(0), ABS_Y(1), ABS_Z(2), ABS_RZ(5)` e o hat `ABS_HAT0X/Y` (16/17). Os doze botões são
+numerados pela posição no relatório HID cru; a captura física deu:
+
+| Controle físico | evdev Linux | token gilrs/SDL |
+|---|---|---|
+| Botão 1 (embaixo) | `BTN_JOYSTICK` (288) `b0` | `a` (South) |
+| Botão 2 (esquerda) | `BTN_THUMB` (289) `b1` | `x` (West) |
+| Botão 3 (cima) | `BTN_THUMB2` (290) `b2` | `y` (North) |
+| Botão 4 (direita) | `BTN_TOP` (291) `b3` | `b` (East) |
+| ZR | `BTN_TOP2` (292) `b4` | `rightshoulder` |
+| ZL | `BTN_BASE` (294) `b6` | `leftshoulder` |
+| HOME | `BTN_BASE4` (297) `b9` | `back` (Select) |
+| Clique do manche esquerdo | `BTN_BASE5` (298) `b10` | `leftstick` |
+| Clique do manche direito | `BTN_BASE6` (299) `b11` | `rightstick` |
+| Direcional | `ABS_HAT0X/Y` | `dpup:h0.1`, `dpdown:h0.4`, `dpleft:h0.8`, `dpright:h0.2` |
+| Manche esquerdo | `ABS_X`, `ABS_Y` | `leftx:a0`, `lefty:a1` |
+| Manche direito | `ABS_Z`, `ABS_RZ` | `rightx:a2`, `righty:a3` |
+
+`BTN_PINKIE` (293), `BTN_BASE2` (295) e `BTN_BASE3` (296) nunca dispararam no teste físico; não
+há botão START visível nesta unidade. O banco SDL do `gilrs` não tem entrada para esse VID:PID, e
+o mapeamento padrão ignora botões `0x120–0x12b` e espera o manche direito em `ABS_RX/RY`; por isso
+botões e manche direito ficavam mudos. `input/gamepads.rs` registra o mapeamento acima no
+`GilrsBuilder` antes do `build()`. Para um binário já compilado, a mesma linha pode ser passada em
+`SDL_GAMECONTROLLERCONFIG`; nome de mapeamento começando por `Zeebo Dragon` e uma linha de log com
+`mapping SdlMappings` provam que ele entrou. O Dragon não precisa de hidraw, relatório de ativação
+nem regra udev — isso é específico do receptor Boomerang (`15a2:0003`).
+
+A porta ainda precisa dizer que o console vê o Dragon (`device_kind = Controller`) e o dispositivo
+do host precisa ser `Zeebo Dragon (1eaa:0135)`. Um arquivo de configuração com o nome antigo do
+sistema, `My Power Usb Game Pad`, é migrado para o nome novo ao carregar; uma escolha de Boomerang
+não é tocada. `zeebx controls` imprime nome do sistema, VID:PID e fonte do mapeamento de cada
+controle ligado. Ainda não medido: Z-Pad (`1a5c:3033`), backends Windows/macOS, dois Dragões ao
+mesmo tempo e rumble (o aparelho capturado não expõe `EV_FF`).
+
 Na linha de comando: `--portas=dragon,teclado`. Na interface, cada porta tem sua aba de
 mapeamento. Só a primeira porta nasce ligada — um arquivo de configuração escrito antes das
 portas existirem continua valendo com o controle na porta 1, que é o que ele descrevia.
