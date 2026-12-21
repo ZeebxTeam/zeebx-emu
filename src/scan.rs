@@ -1051,7 +1051,7 @@ fn now_ms(now: u32, base: u32) -> u64 {
 pub fn examine(file: &Path, virtual_ms: u32, cap: Duration) -> Report {
     let begin = Instant::now();
     let installed = installed_from_env(file);
-    let mut session = match Session::start_with_installed(
+    let mut session = match Session::start_with_installed_unpatched(
         file,
         crate::DEFAULT_PORTS,
         None,
@@ -1366,7 +1366,14 @@ pub fn examine(file: &Path, virtual_ms: u32, cap: Duration) -> Report {
 /// `CreateInstance`.
 pub fn open(file: &Path) -> Result<Duration, String> {
     let begin = Instant::now();
-    match Session::start_with(file, crate::DEFAULT_PORTS, None, false, None, Default::default()) {
+    match Session::start_with_unpatched(
+        file,
+        crate::DEFAULT_PORTS,
+        None,
+        false,
+        None,
+        Default::default(),
+    ) {
         Ok(_) => Ok(begin.elapsed()),
         Err(error) => Err(error.to_string()),
     }

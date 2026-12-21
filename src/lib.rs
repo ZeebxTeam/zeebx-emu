@@ -9,6 +9,7 @@ pub mod input;
 pub mod loader;
 pub mod library;
 pub mod machine;
+pub mod patch;
 pub mod bridge;
 pub mod net;
 pub mod logging;
