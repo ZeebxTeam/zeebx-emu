@@ -110,8 +110,10 @@ aparece em inglês no meio do português.**
 
 | | |
 |---|---|
-| `assets/controller.png` | a arte — só precisa ser bonita |
-| `assets/controller-map.svg` | o mapa: um SVG invisível do mesmo tamanho, em que o `id` de cada forma é o nome de um botão |
+| `assets/controller.png` | a arte do Z-Pad — só precisa ser bonita |
+| `assets/controller-map.svg` | o mapa do Z-Pad: um SVG invisível do mesmo tamanho, em que o `id` de cada forma é o nome de um botão |
+| `assets/dragon.png` | a arte do Dragon no mesmo palco comum |
+| `assets/dragon-map.svg` | o mapa do Dragon, com o leiaute dele no mesmo palco |
 
 Separar as duas permite redesenhar o controle sem tocar em código, e poupa a arte de ter que
 carregar um `id` em cada traço. Botão que a arte não desenha simplesmente não tem forma no mapa:

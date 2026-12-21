@@ -127,8 +127,10 @@ text that shows up in English in the middle of Portuguese.**
 
 | | |
 |---|---|
-| `assets/controller.png` | the art — it only needs to look good |
-| `assets/controller-map.svg` | the map: an invisible SVG of the same size, in which each shape's `id` is a button's name |
+| `assets/controller.png` | the Z-Pad art — it only needs to look good |
+| `assets/controller-map.svg` | the Z-Pad map: an invisible SVG of the same size, in which each shape's `id` is a button's name |
+| `assets/dragon.png` | the Dragon art on the same shared stage |
+| `assets/dragon-map.svg` | the Dragon map, with its own layout on the same stage |
 
 Separating the two lets the controller be redrawn without touching code, and spares the art from
 having to carry an `id` on every stroke. A button the art does not draw simply has no shape in the

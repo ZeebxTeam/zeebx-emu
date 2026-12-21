@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Map of the Zeebo Dragon regions over `dragon.png`. Shared stage coordinates with
+  `controller-map.svg`: Dragon art is 100% here (native coords translated by -55,+135).
+  Face buttons are the four mathematically perfect circles of the cleaned vector art; their
+  numbering is the device's: 1 bottom, 2 left, 3 top, 4 right. Shoulder regions follow the white
+  tab interiors of the art; the right tab was moved 2 px down in the art so both align.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1425 1117" width="1425" height="1117">
+  <g fill="#fff">
+    <rect id="up" x="272" y="280" width="112" height="90" rx="24"/>
+    <rect id="down" x="272" y="436" width="112" height="90" rx="24"/>
+    <rect id="left" x="198" y="347" width="90" height="109" rx="24"/>
+    <rect id="right" x="367" y="347" width="90" height="109" rx="24"/>
+    <rect id="back" x="652" y="424" width="124" height="61" rx="30"/>
+    <circle id="b3" cx="1118" cy="319" r="55"/>
+    <circle id="b4" cx="1232" cy="418" r="55"/>
+    <circle id="b1" cx="1118" cy="515" r="55"/>
+    <circle id="b2" cx="1005" cy="418" r="55"/>
+    <circle id="lthumb" cx="529" cy="596.5" r="115"/>
+    <circle id="rthumb" cx="900" cy="596.5" r="115"/>
+    <path id="zl" d="M 344,190 L 389,193 L 420,201 L 432,207 L 439,214 L 442,223 L 441,225 L 380,218 L 316,220 L 261,231 L 249,235 L 246,238 L 234,241 L 223,248 L 221,247 L 226,225 L 233,218 L 256,207 L 302,194 Z" fill-rule="evenodd"/>
+    <path id="zr" d="M 1057,191 L 1107,192 L 1132,196 L 1138,199 L 1161,204 L 1195,220 L 1200,225 L 1205,246 L 1203,247 L 1186,238 L 1162,230 L 1107,220 L 1029,219 L 985,224 L 984,222 L 987,215 L 999,205 L 1033,194 Z" fill-rule="evenodd"/>
+  </g>
+</svg>

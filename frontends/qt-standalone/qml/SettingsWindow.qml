@@ -823,9 +823,10 @@ ApplicationWindow {
                             id: drawing
 
                             readonly property real ratio: cfg.artAspectRatio()
-                            // At most 500 wide and 210 high, as in egui: the window also needs room
-                            // for the list of buttons.
-                            readonly property real boxWidth: Math.min(Math.min(parent.width, 500), 210 * ratio)
+                            // At most 500 wide and 230 high: the shared 1425×1117 stage is taller
+                            // than the old Z-Pad sheet, so 210 would shrink both drawings; the
+                            // settings tab scrolls when the window needs the room for the buttons.
+                            readonly property real boxWidth: Math.min(Math.min(parent.width, 500), 230 * ratio)
                             property string underPointer: ""
 
                             Layout.fillWidth: true
@@ -841,7 +842,7 @@ ApplicationWindow {
 
                                 Image {
                                     anchors.fill: parent
-                                    source: "image://zeebx/controle/base"
+                                    source: "image://zeebx/controle/base/" + controls.deviceKind
                                     smooth: true
                                 }
 
@@ -867,6 +868,7 @@ ApplicationWindow {
                                         // the capture orange, pulsing on the interface's clock.
                                         source: "image://zeebx/controle/parte/" + index + "/"
                                                 + (waiting ? "ffa028ff" : lit ? "2fd68ab4" : "6c9cff50")
+                                                + "/" + controls.deviceKind
                                         opacity: waiting ? (100 + 110 * (0.5 + 0.5 * Math.sin(controlsTab.tick * 0.2))) / 255 : 1
                                     }
                                 }
