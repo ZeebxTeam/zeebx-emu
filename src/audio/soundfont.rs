@@ -508,13 +508,22 @@ pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
 ///
 /// The parse and the sequencer setup stay here (they can refuse, and the caller must be able to
 /// fall back to the wavetable); the render loop and `limit()` — 358–361 ms for a 48 s track on
-/// the desktop, against 0.12 ms of parse — go to the persistent synthesis worker.
+/// the desktop, against 0.12 ms of parse — go to the normal-priority SoundFont worker
+/// (`zeebx-soundfont`), separate from the wavetable's low-priority worker.
 ///
 /// **The whole buffer is published at once, not in windows.** `limit()` needs the global peak of
 /// the song before scaling anything, so no sample can be shown before the last one is rendered.
 /// The worker keeps its own `Vec`, applies the limiter and installs the finished samples into the
 /// `LiveBuffer` under a `Release`; the mixer holds the voice at the start until `reaches()` turns
 /// true, while the game keeps running. The result is identical to [`play`], sample for sample.
+///
+/// **What the design does not cancel or align.** A `Sound` cached in `Machine::media_payloads`
+/// stays alive after `Stop` so a replay does not decode again; its `Weak` is still alive, so a
+/// pending render runs to the end in the FIFO worker. Dropping the cache entry (eviction or
+/// session end) is what cancels it between blocks. And the game's `DONE` clock starts at `Play` on
+/// the virtual clock: if the worker finishes later, the mixer starts from sample zero late and the
+/// game's `Stop` can cut the tail. On the desktop the delay is ~0.4–0.8 s (per 48 s track); the
+/// Handheld profile deliberately uses the wavetable, not the bank.
 pub fn play_nonblocking(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
     let started = Instant::now();
     let (sequence, length) = prepare_sequence(soundfont, bytes, rate)?;
@@ -525,7 +534,7 @@ pub fn play_nonblocking(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sou
     // wait behind an earlier song.
     let caller = started.elapsed();
     let bytes_len = bytes.len();
-    let job = crate::audio::offload::Job::new(Arc::downgrade(&live), move |weak| {
+    let job = crate::audio::offload::Job::normal(Arc::downgrade(&live), move |weak| {
         synthesize_bank(weak, sequence, total, rate, length, bytes_len, caller);
     });
     crate::audio::offload::submit(job);
@@ -548,39 +557,43 @@ fn synthesize_bank(
     let Some(mut samples) =
         render_sequence(&mut sequence, total, &mut || live.upgrade().is_none())
     else {
-        log_bank_abandoned(bytes_len, started.elapsed());
+        log_bank_abandoned(bytes_len, caller, started.elapsed());
         return;
     };
     let peak = limit(&mut samples);
     // The sound may have been dropped while the last block was rendering; installing after the
     // upgrade would resurrect a buffer nobody holds.
     let Some(live) = live.upgrade() else {
-        log_bank_abandoned(bytes_len, started.elapsed());
+        log_bank_abandoned(bytes_len, caller, started.elapsed());
         return;
     };
     live.install_f32(samples);
-    let elapsed = caller + started.elapsed();
+    let worker = started.elapsed();
+    let elapsed = caller + worker;
     crate::logging!(
         crate::logging::Level::Info,
         "midi",
-        "bank: {} bytes of SMF -> {:.1}s of audio ({} samples @ {}Hz, raw peak {:.3}) synthesized in {:.1}ms ({:.2}x real time)",
+        "bank: {} bytes of SMF -> {:.1}s of audio ({} samples @ {}Hz, raw peak {:.3}) synthesized in {:.1}ms ({:.2}x real time; caller {:.1}ms, worker {:.1}ms)",
         bytes_len,
         length,
         total,
         rate,
         peak,
         elapsed.as_secs_f64() * 1000.0,
-        if elapsed.as_secs_f64() > 0.0 { length / elapsed.as_secs_f64() } else { 0.0 }
+        if elapsed.as_secs_f64() > 0.0 { length / elapsed.as_secs_f64() } else { 0.0 },
+        caller.as_secs_f64() * 1000.0,
+        worker.as_secs_f64() * 1000.0
     );
 }
 
-fn log_bank_abandoned(bytes_len: usize, elapsed: std::time::Duration) {
+fn log_bank_abandoned(bytes_len: usize, caller: std::time::Duration, worker: std::time::Duration) {
     crate::logging!(
         crate::logging::Level::Debug,
         "midi",
-        "bank: {} bytes of SMF abandoned after {:.1}ms",
+        "bank: {} bytes of SMF abandoned (caller {:.1}ms, worker {:.1}ms)",
         bytes_len,
-        elapsed.as_secs_f64() * 1000.0
+        caller.as_secs_f64() * 1000.0,
+        worker.as_secs_f64() * 1000.0
     );
 }
 
@@ -689,9 +702,19 @@ mod tests {
     }
 
     /// A one-note SMF, so as not to depend on a file.
-    fn one_note(program: u8, note: u8, _ticks: u32) -> Vec<u8> {
+    fn one_note(program: u8, note: u8, ticks: u32) -> Vec<u8> {
+        fn vlq(mut value: u32) -> Vec<u8> {
+            let mut bytes = vec![(value & 0x7f) as u8];
+            value >>= 7;
+            while value > 0 {
+                bytes.push(((value & 0x7f) as u8) | 0x80);
+                value >>= 7;
+            }
+            bytes.reverse();
+            bytes
+        }
         let mut track = vec![0x00, 0xc0, program, 0x00, 0x90, note, 100];
-        track.extend([0x81, 0x70]);
+        track.extend(vlq(ticks));
         track.extend([0x80, note, 0x40, 0x00, 0xff, 0x2f, 0x00]);
         let mut out = b"MThd".to_vec();
         out.extend(6u32.to_be_bytes());
@@ -1028,6 +1051,44 @@ mod tests {
         }
     }
 
+    /// Before the worker publishes, the pending buffer has the declared length but no sample is
+    /// readable — the voice must stay at frame zero instead of reading zeros and moving on. After
+    /// `install_f32` the samples appear whole.
+    #[test]
+    fn a_pending_bank_buffer_reads_nothing_until_installed() {
+        let live = Arc::new(crate::audio::wav::LiveBuffer::pending_f32(4));
+        let sound = Sound::synthesizing(8_000, 1, Arc::clone(&live));
+        assert_eq!(sound.n_samples(), 4);
+        assert!(!sound.reaches(0), "nothing is published yet");
+        assert_eq!(sound.read(0), 0.0);
+        live.install_f32(vec![0.25, -0.5, 0.75, -1.0]);
+        assert!(sound.reaches(3));
+        assert_eq!(sound.read(0), 0.25);
+        assert_eq!(sound.read(3), -1.0);
+    }
+
+    /// The mixer holds a pending bank voice at frame zero while the worker renders: the output
+    /// is silence, not the middle of the song, and once the buffer is installed the voice starts
+    /// from its first sample.
+    #[test]
+    fn the_mixer_holds_a_pending_bank_voice_until_installed() {
+        let live = Arc::new(crate::audio::wav::LiveBuffer::pending_f32(4));
+        let sound = Arc::new(Sound::synthesizing(8_000, 1, Arc::clone(&live)));
+        let mixer = crate::audio::Mixer::silent(8_000);
+        mixer.play(1, sound, 1.0, 0);
+        let before = mixer.render(2);
+        assert!(
+            before.iter().all(|&s| s == 0.0),
+            "pending voice must be silent, got {before:?}"
+        );
+        live.install_f32(vec![0.25; 4]);
+        let after = mixer.render(2);
+        assert!(
+            after.iter().all(|&s| (s - 0.25).abs() < 1e-6),
+            "voice must start at sample zero, got {after:?}"
+        );
+    }
+
     /// The non-blocking bank path has to produce **the same samples** as the blocking one: the
     /// limiter's factor is global, so publishing windows before the end would change the audio.
     #[test]
@@ -1099,6 +1160,32 @@ mod tests {
             }
         }
         let _ = std::fs::remove_file(&dir);
+    }
+
+    /// Dropping a `Sound` whose bank render is still pending abandons the render, so the next
+    /// song is not stuck behind a track nobody will hear. Uses a 300 s score so the first job is
+    /// definitely long; skipped only when there is no bank on disk, like the other real-bank tests.
+    #[test]
+    fn dropping_a_pending_bank_song_abandons_the_render() {
+        let Some(path) = test_bank() else {
+            eprintln!("no .sf2 bank on disk: test skipped (use ZEEBX_SOUNDFONT)");
+            return;
+        };
+        let bank = open(&path).expect("the bank opens");
+        // 96 ticks per beat, 120 bpm: 57600 ticks = 300 s, the MAX_SECONDS cut.
+        let long = one_note(0, 69, 57_600);
+        let short = one_note(0, 61, 240);
+        let dropped = play_nonblocking(&bank, &long, 44_100).expect("long song starts");
+        assert!(!dropped.reaches(0));
+        drop(dropped);
+        let started = std::time::Instant::now();
+        let next = play_nonblocking(&bank, &short, 44_100).expect("short song starts");
+        wait_bank(&next);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the next song waited {:.1}ms behind the dropped render",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
     }
 
     /// A refused score and a refused rate must fail the same way on both paths, before any sound
