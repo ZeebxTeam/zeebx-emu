@@ -26,7 +26,6 @@
 //! over first, and then the desktop profile. `ZEEBX_SOUNDFONT` points straight at a file, for
 //! trying things out without installing anything.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -77,10 +76,22 @@ static CHOSEN_RATE: AtomicU32 = AtomicU32::new(BANK_RATE);
 /// Changes the rate the bank will be synthesized at from now on.
 ///
 /// Values outside 8,000–48,000 are ignored: `rustysynth` refuses outside 16,000–192,000, and an
-/// absurd rate coming from a hand-edited `.opt` can't bring the sound down.
-pub fn set_rate(rate: u32) {
+/// absurd rate coming from a hand-edited `.opt` can't bring the sound down. Ignoring it silently
+/// would leave the broken file invisible, so the rejected value is logged.
+///
+/// Returns `false` when it ignored the value, so the caller can react without reading the global
+/// back.
+pub fn set_rate(rate: u32) -> bool {
     if (8_000..=48_000).contains(&rate) {
         CHOSEN_RATE.store(rate, Ordering::Relaxed);
+        true
+    } else {
+        crate::logging!(
+            crate::logging::Level::Warning,
+            "soundfont",
+            "rate {rate} Hz outside 8,000–48,000; keeping the previous one",
+        );
+        false
     }
 }
 
@@ -318,7 +329,7 @@ fn smpl_size(bytes: &[u8]) -> Option<u32> {
 /// A loaded bank.
 ///
 /// Expensive to build (32 MB of samples converted to `float`) and cheap to reuse, so it's kept
-/// by path: a game that plays twelve songs loads the bank once.
+/// around: one at a time — see [`open`].
 pub struct Bank {
     /// `Arc` because `rustysynth`'s `Synthesizer` takes the font by `Arc`: a new voice per
     /// song, and the 32 MB bank isn't copied along.
@@ -374,14 +385,18 @@ impl Bank {
     }
 }
 
-/// The bank already loaded, by path. Only one in practice; the map tolerates the path changing.
-static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<Bank>>>> = OnceLock::new();
+/// The bank already loaded. One at a time: each bank costs tens of megabytes, and keeping one per
+/// path would pile up RAM on every change — on the handheld, changing twice ran out. A game that
+/// plays twelve songs loads the bank once, which is the case that matters.
+static CACHE: OnceLock<Mutex<Option<(PathBuf, Arc<Bank>)>>> = OnceLock::new();
 
 /// Loads the bank at `path`, reusing whatever is already in memory.
 pub fn open(path: &Path) -> Option<Arc<Bank>> {
-    let guard = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut map = guard.lock().ok()?;
-    if let Some(soundfont) = map.get(path) {
+    let guard = CACHE.get_or_init(|| Mutex::new(None));
+    let mut slot = guard.lock().ok()?;
+    if let Some((current, soundfont)) = slot.as_ref()
+        && current == path
+    {
         crate::logging!(
             crate::logging::Level::Debug,
             "soundfont",
@@ -402,7 +417,7 @@ pub fn open(path: &Path) -> Option<Arc<Bank>> {
         soundfont.presets(),
         begin.elapsed().as_millis()
     );
-    map.insert(path.to_path_buf(), soundfont.clone());
+    *slot = Some((path.to_path_buf(), soundfont.clone()));
     Some(soundfont)
 }
 
@@ -541,15 +556,23 @@ mod tests {
     /// order change their results.
     #[test]
     fn the_chosen_rate_and_voices_stay_within_the_synthesizer_range() {
-        set_rate(22_050);
+        assert!(set_rate(22_050));
         assert_eq!(rate(), 22_050);
         // Out of range is **ignored**, not clamped: an absurd rate is usually a broken file, and
         // keeping the previous one is safer than making up a number.
-        set_rate(1);
-        assert_eq!(rate(), 22_050, "an absurd rate should not have gotten through");
-        set_rate(999_999);
-        assert_eq!(rate(), 22_050, "an absurd rate should not have gotten through");
-        set_rate(BANK_RATE);
+        assert!(!set_rate(1));
+        assert_eq!(
+            rate(),
+            22_050,
+            "an absurd rate should not have gotten through"
+        );
+        assert!(!set_rate(999_999));
+        assert_eq!(
+            rate(),
+            22_050,
+            "an absurd rate should not have gotten through"
+        );
+        assert!(set_rate(BANK_RATE));
         assert_eq!(rate(), BANK_RATE);
 
         // Voices are **clamped** to the range, not ignored: whoever asks for 512 wants the
@@ -561,6 +584,46 @@ mod tests {
         set_voices(48);
         assert_eq!(CHOSEN_VOICES.load(Ordering::Relaxed), 48);
         set_voices(VOICES);
+    }
+
+    /// **An absurd rate is refused with `false`, without mutating anything.**
+    ///
+    /// Ignoring it is the right behavior — see the test above —, but staying silent is the defect:
+    /// a hand-edited `.opt` with a broken rate made the music different without saying why. The
+    /// `false` is the signal to the caller; the warning goes to the log.
+    ///
+    /// The test only passes rejected values on purpose: passing an accepted one would mutate the
+    /// global shared with the test above, which runs in parallel and expects another value there.
+    #[test]
+    fn an_absurd_rate_is_refused_without_mutating_anything() {
+        assert!(!set_rate(1), "rate 1 Hz should have been refused");
+        assert!(
+            !set_rate(999_999),
+            "rate 999999 Hz should have been refused"
+        );
+    }
+
+    /// **The bank cache does not accumulate banks.**
+    ///
+    /// Each bank costs tens of megabytes in memory. Opening a second bank must drop the first,
+    /// otherwise changing banks on the handheld leaks RAM until it runs out.
+    #[test]
+    fn the_bank_cache_does_not_accumulate_banks() {
+        let a = std::env::temp_dir().join("zeebx-bank-cache-a.sf2");
+        let b = std::env::temp_dir().join("zeebx-bank-cache-b.sf2");
+        std::fs::write(&a, minimal_bank()).expect("writes bank a");
+        std::fs::write(&b, minimal_bank()).expect("writes bank b");
+        let bank_a = open(&a).expect("bank a opens");
+        let _bank_b = open(&b).expect("bank b opens");
+        // Reopening the first after switching has to reload, not return the same `Arc`: if the
+        // previous one were still kept, the switch would not have dropped anything.
+        let bank_a_again = open(&a).expect("bank a reopens");
+        assert!(
+            !std::sync::Arc::ptr_eq(&bank_a, &bank_a_again),
+            "switching banks should have evicted the previous one from the cache"
+        );
+        let _ = std::fs::remove_file(&a);
+        let _ = std::fs::remove_file(&b);
     }
 
     /// The test bank, from the comparison harness that lives outside the repository.
