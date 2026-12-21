@@ -685,16 +685,30 @@ pub fn decode(data: &[u8]) -> Option<crate::audio::wav::Sound> {
 
 /// The same synthesis, without holding up the caller when the song is long.
 ///
-/// On the Vita the work for a track tens of seconds long lands on the frame's thread and
-/// the picture stops until it finishes. Below two seconds it stays right here: an
+/// The work for a track tens of seconds long used to land on the frame's thread, and the picture
+/// stopped until it finished: measured on the RG40XX-H in two runs, **2.8–5.5 s** for a 48 s track
+/// with the timbre table, against 189 ms on the desktop. Below two seconds it stays right here: an
 /// effect is not worth a thread, and whoever reads the sound next already finds the sample.
+///
+/// The long track goes to one persistent worker (`zeebx-midi`). The caller gets the `Sound` right
+/// away and the mixer holds the voice at the start until the first window is published; the
+/// completion log is emitted **in the worker**, because a clock stopped next to the caller would
+/// measure only `prepare` and the allocation — a few milliseconds that look like the synthesis
+/// became free.
 pub fn decode_nonblocking(data: &[u8]) -> Option<crate::audio::wav::Sound> {
+    let started = std::time::Instant::now();
     let part = prepare(data)?;
     if part.total <= (RATE as usize) * 2 {
-        return synthesize_blocking(part);
+        let sound = synthesize_blocking(part);
+        if let Some(sound) = &sound {
+            log_timbre_done(data.len(), sound.n_samples(), started.elapsed());
+        }
+        return sound;
     }
     let live = match alloc_synth_buffer(part.total) {
-        SynthBuffer::Wide(samples) => std::sync::Arc::new(crate::audio::wav::LiveBuffer::from_f32(samples)),
+        SynthBuffer::Wide(samples) => {
+            std::sync::Arc::new(crate::audio::wav::LiveBuffer::from_f32(samples))
+        }
         SynthBuffer::Short(pcm) => {
             if pcm.is_empty() {
                 return None;
@@ -711,47 +725,41 @@ pub fn decode_nonblocking(data: &[u8]) -> Option<crate::audio::wav::Sound> {
             std::sync::Arc::new(crate::audio::wav::LiveBuffer::from_i16(pcm))
         }
     };
+    let total = live.total();
     let sound = crate::audio::wav::Sound::synthesizing(RATE, 1, std::sync::Arc::clone(&live));
-    let job = std::sync::Arc::new(std::sync::Mutex::new(Some(part)));
-    let live_for_thread = std::sync::Arc::clone(&live);
-    let job_for_thread = std::sync::Arc::clone(&job);
-    let created = std::thread::Builder::new()
-        .name("zeebx-midi".into())
-        .stack_size(128 * 1024)
-        .spawn(move || {
-            // The thread is born with the priority of whoever created it. On the device that is
-            // the game's, and synthesizing a long track takes a whole core at the
-            // same level as the interpreter and the filling — the frame loses a
-            // third. Low priority only runs when those two are not using
-            // the core.
-            #[cfg(target_os = "vita")]
-            vita_low_priority();
-            if let Some(part) = job_for_thread.lock().ok().and_then(|mut g| g.take()) {
-                fill_live(&live_for_thread, &part.released, &part.tables);
-            }
-        });
-    if created.is_err() {
-        if let Some(part) = job.lock().ok().and_then(|mut g| g.take()) {
-            fill_live(&live, &part.released, &part.tables);
+    // The caller's share of the clock: `prepare`, the buffer allocation and the checkout of the
+    // voice. The worker adds the fill time and excludes the queue wait, so two songs requested in
+    // a row do not make the second report the first one's work.
+    let caller = started.elapsed();
+    let bytes = data.len();
+    let job = crate::audio::offload::Job::new(std::sync::Arc::downgrade(&live), move |weak| {
+        let synth = std::time::Instant::now();
+        let completed = fill_live(weak, &part.released, &part.tables, total);
+        if completed {
+            log_timbre_done(bytes, total, caller + synth.elapsed());
+        } else {
+            crate::logging!(
+                crate::logging::Level::Debug,
+                "midi",
+                "timbre table: {} bytes of SMF abandoned after {:.1}ms",
+                bytes,
+                synth.elapsed().as_secs_f64() * 1000.0
+            );
         }
-    }
+    });
+    crate::audio::offload::submit(job);
     Some(sound)
 }
 
-/// The Vita's user range goes from 64 (the most urgent) to 191. The game and the
-/// filling stay at the top; the music waits for the leftovers.
-#[cfg(target_os = "vita")]
-fn vita_low_priority() {
-    unsafe extern "C" {
-        fn sceKernelGetThreadId() -> i32;
-        fn sceKernelChangeThreadPriority(thid: i32, priority: i32) -> i32;
-    }
-    unsafe {
-        let id = sceKernelGetThreadId();
-        if id > 0 {
-            let _ = sceKernelChangeThreadPriority(id, 191);
-        }
-    }
+fn log_timbre_done(bytes: usize, samples: usize, elapsed: std::time::Duration) {
+    crate::logging!(
+        crate::logging::Level::Info,
+        "midi",
+        "timbre table: {} bytes of SMF -> {:.1}s of audio synthesized in {:.1}ms",
+        bytes,
+        samples as f64 / f64::from(RATE),
+        elapsed.as_secs_f64() * 1000.0
+    );
 }
 
 struct Part {
@@ -1016,7 +1024,15 @@ fn fill_compact(voices: &[Voice], tables: &[Wavetable], pcm: &mut [i16]) {
 ///
 /// Whoever plays holds the voice while the sample has not arrived, so the music
 /// starts from the beginning and the game's frame does not wait for the whole track.
-fn fill_live(live: &crate::audio::wav::LiveBuffer, voices: &[Voice], tables: &[Wavetable]) {
+///
+/// Returns `false` if the sound went away before the end: the worker only has a `Weak`, and at
+/// the next window it stops instead of finishing a track nobody is playing.
+fn fill_live(
+    live: &std::sync::Weak<crate::audio::wav::LiveBuffer>,
+    voices: &[Voice],
+    tables: &[Wavetable],
+    total: usize,
+) -> bool {
     let mut cursors: Vec<Cursor> = voices
         .iter()
         .filter(|voice| matches!(voice.filter, Filter::Off))
@@ -1028,14 +1044,21 @@ fn fill_live(live: &crate::audio::wav::LiveBuffer, voices: &[Voice], tables: &[W
         .copied()
         .map(DeferredFilter::create)
         .collect();
-    let total = live.total();
     if total == 0 {
-        live.publish(0);
-        return;
+        if let Some(live) = live.upgrade() {
+            live.publish(0);
+            return true;
+        }
+        return false;
     }
     let mut window = vec![0.0f32; WINDOW.min(total).max(1)];
     let mut pos = 0usize;
     while pos < total {
+        // Held for one window only: long enough to write and publish it, short enough that a
+        // dropped song is noticed within a window instead of at the end of the track.
+        let Some(live) = live.upgrade() else {
+            return false;
+        };
         let n = WINDOW.min(total - pos);
         let chunk = &mut window[..n];
         chunk.fill(0.0);
@@ -1084,6 +1107,7 @@ fn fill_live(live: &crate::audio::wav::LiveBuffer, voices: &[Voice], tables: &[W
         pos += n;
         live.publish(pos);
     }
+    true
 }
 
 struct DeferredFilter {
@@ -2006,7 +2030,8 @@ mod tests {
     }
 
     /// A short effect stays on the caller's thread. A long track returns the sound
-    /// and finishes the work afterwards: it is what removes the game's pause on the Vita.
+    /// and finishes the work afterwards: it is what removes the game's pause on the Vita
+    /// and on the handhelds.
     #[test]
     fn long_synthesis_does_not_block_the_caller() {
         let short_track = program_note(0, 69, 48);
@@ -2018,17 +2043,62 @@ mod tests {
         let full = decode(&long_track).unwrap();
         let live = decode_nonblocking(&long_track).unwrap();
         assert_eq!(live.n_samples(), full.n_samples());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while !live.reaches(live.n_samples().saturating_sub(1)) {
+        wait_for_synthesis(&live);
+        let error = (0..full.n_samples())
+            .map(|i| (full.read(i) - live.read(i)).abs())
+            .fold(0.0f32, f32::max);
+        assert!(error < 0.002, "error {error}");
+    }
+
+    fn wait_for_synthesis(sound: &crate::audio::wav::Sound) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !sound.reaches(sound.n_samples().saturating_sub(1)) {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the synthesis did not finish"
             );
             std::thread::yield_now();
         }
-        let error = (0..full.n_samples())
-            .map(|i| (full.read(i) - live.read(i)).abs())
-            .fold(0.0f32, f32::max);
-        assert!(error < 0.002, "error {error}");
+    }
+
+    /// Two long songs handed back to back share the single worker and both come out whole.
+    /// This is Double Dragon's startup: two ~48 s tracks requested in the same turn. The queue
+    /// must not let the second overwrite the first or wait for a thread that is already gone.
+    #[test]
+    fn two_long_songs_share_the_worker() {
+        let first_bytes = program_note(0, 69, 384);
+        let second_bytes = program_note(0, 61, 384);
+        let first_full = decode(&first_bytes).unwrap();
+        let second_full = decode(&second_bytes).unwrap();
+        let first = decode_nonblocking(&first_bytes).unwrap();
+        let second = decode_nonblocking(&second_bytes).unwrap();
+        wait_for_synthesis(&first);
+        wait_for_synthesis(&second);
+        for (full, live) in [(&first_full, &first), (&second_full, &second)] {
+            let error = (0..full.n_samples())
+                .map(|i| (full.read(i) - live.read(i)).abs())
+                .fold(0.0f32, f32::max);
+            assert!(error < 0.002, "error {error}");
+        }
+    }
+
+    /// A song dropped before the worker gets to it is not synthesized: the job keeps only a
+    /// `Weak`, so a track the game replaced does not hold the worker and its buffer alive.
+    #[test]
+    fn an_abandoned_song_is_not_synthesized() {
+        let bytes = program_note(0, 69, 384);
+        let part = prepare(&bytes).expect("the score is valid");
+        let live = std::sync::Arc::new(crate::audio::wav::LiveBuffer::from_f32(vec![
+            0.0;
+            part.total
+        ]));
+        let weak = std::sync::Arc::downgrade(&live);
+        drop(live);
+        assert!(!fill_live(
+            &weak,
+            &part.released,
+            &part.tables,
+            part.total
+        ));
     }
 }

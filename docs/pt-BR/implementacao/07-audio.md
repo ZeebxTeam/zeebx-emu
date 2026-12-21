@@ -676,6 +676,27 @@ quadros seguintes. O misturador já tem voz de fluxo (`open_stream`/`feed_stream
 jogo entrega aos poucos, mas o sequenciador teria de sobreviver entre chamadas, e isso mexe no save
 state. Com 183 ms por música, não se paga.
 
+#### A síntese longa saiu da thread do quadro
+
+Mesmo com 183 ms no desktop, no H700 a tabela levava 2,35–2,82 s por música (rodada em
+`conservative`) e o banco 2,2–2,25 s em `performance` — na `Play`, congelava o quadro (maior
+intervalo 5,5 s com timbres em `conservative` e 4,5 s com banco em `performance`, 600 quadros de
+Double Dragon). Hoje as duas sínteses rodam em workers persistentes
+(`audio/offload.rs`): `zeebx-midi` em nice 10 para a tabela (2,35–2,42 s para 48 s no H700, ~20×
+tempo real) e `zeebx-soundfont` na prioridade herdada para o banco. O worker do banco renderiza o
+`Vec` inteiro em memória privada, aplica o `limit()` global e publica o buffer de uma vez com
+`Release`; o misturador mantém a voz no quadro 0 até `reaches()` virar verdadeiro. O `Weak` no
+`LiveBuffer` descarta trabalho de som evadido do cache e cancela entre blocos; som cacheado após
+`Stop` continua renderizando para o replay (a fila é FIFO por prioridade). No H700, 600 quadros de
+Double Dragon com `0-Brew_4.0.sf2`, 3 execuções alternadas em `performance`: baseline 13,37–13,49 s,
+maior intervalo 4496–4515 ms; com o worker do banco 10,16 s em todas, maior intervalo 238–243 ms,
+os dois bancos concluídos em 2438–2468 ms cada (`caller` 11–13 ms, `worker` 2427–2456 ms). No
+desktop, 60 s virtuais, 3 repetições: Double Dragon 6,52–6,79 s contra 7,22–7,32 s do worker de
+timbres; RE4 11,35–11,52 s contra 12,11–12,52 s. O preço é o início tardio: o `DONE` do jogo conta
+no relógio virtual desde `Play`, então no banco a música começa depois do render e o `Stop` pode
+cortar o fim; no desktop são ~0,4–0,8 s por música de 48 s, e o perfil Handheld usa a tabela de
+timbres.
+
 #### Os outros dois jogos que usam MIDI, e uma hipótese que a medição derrubou
 
 Três jogos do acervo entregam a trilha como MIDI: Double Dragon, Ultimate Chess 3D e Zuma's

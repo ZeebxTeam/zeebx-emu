@@ -693,6 +693,27 @@ frames. The mixer already has a stream voice (`open_stream`/`feed_stream`) for s
 delivers bit by bit, but the sequencer would have to survive between calls, and that touches the
 save state. At 183 ms per song, it does not pay for itself.
 
+#### The long synthesis left the frame thread
+
+Even at 183 ms on the desktop, on the H700 the table took 2.35–2.82 s per song (run under
+`conservative`) and the bank 2.2–2.25 s under `performance` — inside `Play`, freezing the frame
+(max gap 5.5 s with timbres under `conservative` and 4.5 s with the bank under `performance`,
+600 frames of Double Dragon). Both syntheses now run on persistent workers
+(`audio/offload.rs`): `zeebx-midi` at nice 10 for the table (2.35–2.42 s for 48 s on the H700,
+~20× real time) and `zeebx-soundfont` at the inherited priority for the bank. The bank worker
+renders the whole `Vec` in private memory, applies the global `limit()` and publishes the buffer
+once with `Release`; the mixer holds the voice at frame 0 until `reaches()` is true. The `Weak`
+on the `LiveBuffer` discards work for a sound evicted from the cache and cancels between blocks; a
+sound cached after `Stop` keeps rendering for a replay (the queue is FIFO per priority). On the
+H700, 600 frames of Double Dragon with `0-Brew_4.0.sf2`, 3 alternating runs at `performance`:
+baseline 13.37–13.49 s, max gap 4496–4515 ms; with the bank worker 10.16 s in all three, max gap
+238–243 ms, both banks finished in 2438–2468 ms each (`caller` 11–13 ms, `worker` 2427–2456 ms).
+On the desktop, 60 virtual seconds, 3 repetitions: Double Dragon 6.52–6.79 s against 7.22–7.32 s
+for the timbre worker; RE4 11.35–11.52 s against 12.11–12.52 s. The price is the late start: the
+game's `DONE` counts on the virtual clock from `Play`, so with the bank the music starts after the
+render and `Stop` can cut the tail; on the desktop it is ~0.4–0.8 s per 48 s song, and the Handheld
+profile uses the timbre table.
+
 #### The other two games that use MIDI, and an assumption the measurement knocked down
 
 Three games in the collection deliver their soundtrack as MIDI: Double Dragon, Ultimate Chess 3D
