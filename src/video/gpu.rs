@@ -2347,6 +2347,7 @@ fn env_code(mode: u32) -> i32 {
         gles::GL_DECAL => 1,
         gles::GL_ADD => 2,
         gles::GL_COMBINE => 4,
+        gles::GL_BLEND => 5,
         _ => 3,
     }
 }
@@ -2389,6 +2390,12 @@ fn send_env(
     // The mode name comes ready-made: it is sent on every draw, and the rest only in `GL_COMBINE`.
     let mode = if suffix.is_empty() { "env" } else { "env1" };
     uniform_i32(gl, u, program, mode, env_code(env.mode));
+    // The constant also feeds `GL_BLEND`, and outside `GL_COMBINE` that is the only mode that
+    // reads it: without it here, BLEND mixed with zero and everything came out black.
+    if env.mode == gles::GL_BLEND {
+        uniform_vec4(gl, u, program, &format!("cor_env{suffix}"), env.color);
+        return;
+    }
     if env.mode != gles::GL_COMBINE {
         return;
     }
@@ -2605,6 +2612,12 @@ vec4 unidade(int modo, int crgb, int calfa, int srgb[3], int orgb[3], int salfa[
     if (modo == 2) {
         return vec4(min(anterior.rgb + texel.rgb, vec3(1.0)), anterior.a * texel.a);
     }
+    if (modo == 5) {
+        // GL_BLEND: the incoming colour fades by the texel, the constant enters by it; alpha
+        // multiplies. Same formula as `TexEnv::apply_with` in the processor rasterizer.
+        return vec4(anterior.rgb * (1.0 - texel.rgb) + constante.rgb * texel.rgb,
+                    anterior.a * texel.a);
+    }
     return anterior * texel;
 }
 
@@ -2783,6 +2796,12 @@ vec4 unidade(int modo, int crgb, int calfa, int srgb0, int srgb1, int srgb2, int
     if (modo == 2) {
         return vec4(min(anterior.rgb + texel.rgb, vec3(1.0)), anterior.a * texel.a);
     }
+    if (modo == 5) {
+        // GL_BLEND: the incoming colour fades by the texel, the constant enters by it; alpha
+        // multiplies. Same formula as `TexEnv::apply_with` in the processor rasterizer.
+        return vec4(anterior.rgb * (1.0 - texel.rgb) + constante.rgb * texel.rgb,
+                    anterior.a * texel.a);
+    }
     return anterior * texel;
 }
 
@@ -2821,7 +2840,8 @@ void main() {
 "#;
 
 /// Without `GL_COMBINE`. ES 2 guarantees 16 uniform vectors in the fragment shader, and the
-/// combine chain goes over that on cards that do not pack `int`. Mode 4 falls back to modulate.
+/// combine chain goes over that on cards that do not pack `int`. Mode 4 falls back to modulate;
+/// `GL_BLEND` (mode 5) is supported and takes the two constant-color uniforms.
 const FRAGMENT_ES2_SHORT: &str = r#"
 precision mediump float;
 varying vec4 vcor;
@@ -2836,10 +2856,12 @@ uniform int texturando;
 uniform int texturando1;
 uniform int env;
 uniform int env1;
+uniform vec4 cor_env;
+uniform vec4 cor_env1;
 uniform int func_alfa;
 uniform float ref_alfa;
 
-vec4 aplica(int modo, vec4 anterior, vec4 texel) {
+vec4 aplica(int modo, vec4 anterior, vec4 texel, vec4 constante) {
     if (modo == 0) { return texel; }
     if (modo == 1) {
         return vec4(anterior.rgb * (1.0 - texel.a) + texel.rgb * texel.a, anterior.a);
@@ -2847,13 +2869,19 @@ vec4 aplica(int modo, vec4 anterior, vec4 texel) {
     if (modo == 2) {
         return vec4(min(anterior.rgb + texel.rgb, vec3(1.0)), anterior.a * texel.a);
     }
+    if (modo == 5) {
+        // GL_BLEND: the incoming colour fades by the texel, the constant enters by it; alpha
+        // multiplies. Same formula as `TexEnv::apply_with` in the processor rasterizer.
+        return vec4(anterior.rgb * (1.0 - texel.rgb) + constante.rgb * texel.rgb,
+                    anterior.a * texel.a);
+    }
     return anterior * texel;
 }
 
 void main() {
     vec4 cor = vcor;
-    if (texturando == 1) { cor = aplica(env, cor, texture2D(amostra, vuv)); }
-    if (texturando1 == 1) { cor = aplica(env1, cor, texture2D(amostra1, vuv1)); }
+    if (texturando == 1) { cor = aplica(env, cor, texture2D(amostra, vuv), cor_env); }
+    if (texturando1 == 1) { cor = aplica(env1, cor, texture2D(amostra1, vuv1), cor_env1); }
     if (com_neblina == 1) {
         cor = vec4(mix(cor_neblina, cor.rgb, clamp(vfog, 0.0, 1.0)), cor.a);
     }
@@ -4255,6 +4283,55 @@ mod tests {
         let i = (y * width + x) * 2;
         let v = u16::from_le_bytes([frame[i], frame[i + 1]]);
         ((v >> 11) & 31, (v >> 5) & 63, v & 31)
+    }
+
+    /// `GL_BLEND` on the card matches the processor's.
+    ///
+    /// A white opaque texel with a blue constant: through BLEND the result is blue, while the
+    /// vertex is red; through the `GL_MODULATE` it used to fall into, it would be the vertex
+    /// red. The fractional arithmetic is proved in the processor test
+    /// `blend_mixes_the_incoming_color_with_the_constant_weighed_by_the_texel`.
+    #[test]
+    fn the_blend_mode_on_the_card_matches_the_processor() {
+        let (width, height) = (16, 16);
+        let Some((mut gpu, mut sw)) = pair(width, height) else {
+            return;
+        };
+        let scene = |r: &mut dyn Rasterizer| {
+            r.set_viewport(0, 0, width as i32, height as i32);
+            r.set_clear_color([0.0, 0.0, 0.0, 1.0]);
+            r.clear(gles::GL_COLOR_BUFFER_BIT);
+            r.set_active_texture(gles::GL_TEXTURE0);
+            r.bind_texture(10);
+            r.upload_level(10, 0, 1, 1, vec![[255, 255, 255, 255]]);
+            r.set_capability(gles::GL_TEXTURE_2D, true);
+            r.set_texture_env(gles::GL_BLEND);
+            r.set_texture_env_color([0.0, 0.0, 1.0, 1.0]);
+            let corner = |x: f32, y: f32| Vertex {
+                position: [x, y, 0.0, 1.0],
+                color: [1.0, 0.0, 0.0, 1.0],
+                uv: DEFAULT_UV,
+                uv1: DEFAULT_UV,
+                normal: [0.0, 0.0, 1.0],
+                fog: 1.0,
+            };
+            r.draw(
+                gles::GL_TRIANGLES,
+                &[corner(-1.0, 1.0), corner(-1.0, -1.0), corner(1.0, 1.0)],
+            );
+        };
+        let (a, b) = render_both(&mut gpu, &mut sw, width, height, scene);
+        let software = pixel(&b, width, 2, 2);
+        assert_eq!(
+            software,
+            (0, 0, 31),
+            "the processor should paint blue through BLEND"
+        );
+        let card = pixel(&a, width, 2, 2);
+        assert_eq!(
+            card, software,
+            "card {card:?} against processor {software:?} in BLEND"
+        );
     }
 
     /// A triangle covering the top-left corner, to catch orientation and fill.
