@@ -1425,10 +1425,13 @@ impl qobject::SettingsModel {
 
     pub fn device_kind(&self) -> i32 {
         let port = self.port();
-        self.with(|emu_core| {
-            let device_kind = emu_core.settings.controls.player(port).map(|j| j.device_kind);
-            device_kind.map_or(1, |device_kind| index(&DEVICES, &device_kind))
-        })
+        self.with(|emu_core| Self::device_kind_index(emu_core, port))
+    }
+
+    /// `Device` index as the settings window sees it: 0 Z-Pad, 1 Dragon, 2 Boomerang, 3 keyboard.
+    fn device_kind_index(emu_core: &emu_core::Core, port: usize) -> i32 {
+        let device_kind = emu_core.settings.controls.player(port).map(|j| j.device_kind);
+        device_kind.map_or(1, |device_kind| index(&DEVICES, &device_kind))
     }
 
     pub fn set_device(mut self: Pin<&mut Self>, device_kind: i32) {
@@ -2112,22 +2115,33 @@ impl qobject::SettingsModel {
     }
 
     pub fn art_aspect_ratio(&self) -> f64 {
+        let port = self.port();
         self.with(|emu_core| {
-            emu_core.art.as_ref().map_or(0.0, |art| art.width as f64 / art.height as f64)
+            let kind = Self::device_kind_index(emu_core, port);
+            emu_core
+                .controller_art(kind)
+                .map_or(0.0, |art| art.width as f64 / art.height as f64)
         })
     }
 
     pub fn parts(&self) -> QStringList {
+        let port = self.port();
         let names = self.with(|emu_core| {
-            let parts = emu_core.art.as_ref().map(|art| art.parts()).unwrap_or_default();
+            let kind = Self::device_kind_index(emu_core, port);
+            let parts = emu_core
+                .controller_art(kind)
+                .map(|art| art.parts())
+                .unwrap_or_default();
             parts.iter().map(|part| part.button.clone()).collect()
         });
         string_list(names)
     }
 
     pub fn part_bounds(&self, index: i32) -> QRectF {
+        let port = self.port();
         self.with(|emu_core| {
-            let Some(art) = &emu_core.art else {
+            let kind = Self::device_kind_index(emu_core, port);
+            let Some(art) = emu_core.controller_art(kind) else {
                 return QRectF::default();
             };
             let Some(part) = usize::try_from(index).ok().and_then(|i| art.parts().get(i)) else {
@@ -2139,8 +2153,12 @@ impl qobject::SettingsModel {
     }
 
     pub fn button_at(&self, u: f64, v: f64) -> QString {
+        let port = self.port();
         self.with(|emu_core| {
-            let button = emu_core.art.as_ref().and_then(|art| art.hit(u as f32, v as f32));
+            let kind = Self::device_kind_index(emu_core, port);
+            let button = emu_core
+                .controller_art(kind)
+                .and_then(|art| art.hit(u as f32, v as f32));
             QString::from(button.unwrap_or_default())
         })
     }
