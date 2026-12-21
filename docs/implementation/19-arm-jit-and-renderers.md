@@ -228,7 +228,7 @@ Measured: on Crash Nitro Kart, MSAA 4x visibly smooths the models' outlines. On 
 640×480 anisotropic barely changes the image (mean difference of 0.2 levels): its textures come
 without mipmaps, and without a chain the filter has little to do.
 
-## Why there is no "overclock" of the emulated CPU
+## Why there is no "overclock" of the emulated CPU — nor "underclock"
 
 The virtual clock advances with executed instructions (528 per microsecond, the console's ARM11),
 and drawing in GL costs no virtual time. Measured on Need for Speed, in the race: ~60 frames per
@@ -237,6 +237,15 @@ because what made it slow on the device was the GPU, which is not emulated here.
 option was tried and removed for changing nothing. What limits smoothness in the emulator is the
 host being able to keep real speed (50 virtual s in ~44 real s in `zeebx session`, without a
 window).
+
+Underclock (fewer instructions per microsecond, like the clock control of PS1 cores) falls for the
+same reason in the opposite direction: there is no per-frame cycle budget here — the game runs
+until it presents, and the work per frame is decided by the game. Lowering the divisor does not cut
+host work; it only relabels time. A fixed-quantum game changes nothing; a delta-time game takes
+larger steps (faster, not lighter). And it would break two contracts: save states store absolute
+deadlines (the new rate shifts them) and the `Ahead`/`run_frame` brake would sleep for the wrong
+reason. What helps a weak host on the CPU side remains spending less per frame (skipped spin loop,
+JIT, calls) — never faking a lower clock.
 
 ## Performance: Quake in slow motion
 
