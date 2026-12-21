@@ -1639,7 +1639,7 @@ unsafe fn register_core_options() {
                 key: c"zeebx_perfil".as_ptr(),
                 desc: c"Profile".as_ptr(),
                 desc_categorized: c"Profile".as_ptr(),
-                info: c"Handheld applies at once what a weak handheld device (RG40XX-H, muOS) needs: the timbre table instead of a SoundFont, reduced MIDI rate and voices, a smaller sound cache and, **when drawing happens on the processor**, 3D at 0.5x (320x240 scaled up to 640x480 at presentation), which measured 22% less real time, with a blockier image. With the GPU rasterizer the profile does not touch the resolution: there the separate option is in charge. While active, it ignores the individual options it covers (but not volume, fog or rasterizer, which stay on their own). The MIDI synthesizer changes when the content is reloaded; the rest applies without reloading.".as_ptr(),
+                info: c"Handheld applies at once what a weak handheld device (RG40XX-H, muOS) needs: the timbre table instead of a SoundFont, reduced MIDI rate and voices, a smaller sound cache and 3D at 0.5x (320x240 scaled up to 640x480 at presentation), which measured 22% less real time on the processor, with a blockier image. With the GPU rasterizer the same reduction applies (fill and bandwidth relief; its gain has not been measured on the device yet). While active, it ignores the individual options it covers (but not volume, fog or rasterizer, which stay on their own). The MIDI synthesizer changes when the content is reloaded; the rest applies without reloading.".as_ptr(),
                 info_categorized: c"Handheld bundles the performance settings for weak handheld devices. Ignores the individual options it covers.".as_ptr(),
                 category_key: c"sistema".as_ptr(),
                 values: profile_values,
@@ -1699,8 +1699,8 @@ unsafe fn register_core_options() {
                 key: c"zeebx_resolucao_interna".as_ptr(),
                 desc: c"3D internal resolution".as_ptr(),
                 desc_categorized: c"Internal resolution".as_ptr(),
-                info: c"The resolution the 3D is drawn at, per side. The frame delivered to the frontend stays 640x480, and shaders and aspect ratio do not change. Below 1x (0.5x, 0.25x) the drawing comes out smaller and is scaled up at presentation: it relieves the processor, and it is what suits a weak device; the image gets blockier. Above 1x it is supersampling: it smooths polygon edges, costs memory and fill, and only applies with the GPU rasterizer. **This option does not change the size of the image on screen**: the console delivers 640x480 and the frontend is what scales it; with integer scaling on in RetroArch (Integer Scale) it is only presented in multiples of 640x480, which on a 1080p screen gives 1280x960 with borders. To fill the screen, turn integer scaling off there. Applies right away.".as_ptr(),
-                info_categorized: c"Below 1x relieves the processor; above 1x is supersampling and only applies on the GPU. The Handheld profile fixes this at 0.5x and overrides this option.".as_ptr(),
+                info: c"The resolution the 3D is drawn at, per side. The frame delivered to the frontend stays 640x480, and shaders and aspect ratio do not change. Below 1x (0.5x, 0.25x) the drawing comes out smaller and is scaled up at presentation: it relieves the processor and, on the GPU rasterizer, fill and bandwidth (not measured on the device yet); it is what suits a weak device, and the image gets blockier. Above 1x it is supersampling: it smooths polygon edges, costs memory and fill, and only applies with the GPU rasterizer. **This option does not change the size of the image on screen**: the console delivers 640x480 and the frontend is what scales it; with integer scaling on in RetroArch (Integer Scale) it is only presented in multiples of 640x480, which on a 1080p screen gives 1280x960 with borders. To fill the screen, turn integer scaling off there. Applies right away.".as_ptr(),
+                info_categorized: c"Below 1x relieves the processor and the GPU fill; above 1x is supersampling and only applies on the GPU. The Handheld profile fixes this at 0.5x and overrides this option.".as_ptr(),
                 category_key: c"video".as_ptr(),
                 values: scale_values,
                 default_value: c"1".as_ptr(),
@@ -2183,9 +2183,9 @@ fn apply_hot_options(state: &mut Core) {
     // the separate option remains the escape hatch for whoever needs it.
     let handheld_profile = profile_is_handheld(unsafe { read_option(c"zeebx_perfil") }.as_deref());
 
-    // **One number, two mechanisms.** Below 1x the one that reduces is the processor rasterizer
-    // (a smaller surface, scaled up at presentation); above 1x the one that enlarges is the GPU
-    // one (supersampling). The value is handed to both, and each uses what concerns it.
+    // **One number, two mechanisms.** Below 1x both rasterizers reduce (a smaller surface or
+    // attachment, scaled up at presentation); above 1x the GPU one enlarges (supersampling). The
+    // value is handed to both, and each uses what concerns it.
     // **The Handheld profile brings the reduction built in.** On a weak device fill is what
     // dominates, and drawing at 320×240 measured 22% less real time (see
     // `docs/OPTIMIZING_V0.3.0.md`, section 28). Whoever dislikes the blockier image picks the

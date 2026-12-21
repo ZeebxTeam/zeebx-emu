@@ -874,9 +874,9 @@ pub trait Rasterizer {
     /// Whether bringing the frame into CPU memory costs a **wait for the GPU**.
     ///
     /// Lowers the internal resolution of the 3D, drawing on a smaller surface and scaling up on
-    /// presentation. **Only the CPU rasterizer does this**: see [`GlState::set_downscale`]. On the
-    /// GPU there is nothing to do — there, filling at 640×480 doesn't saturate the GPU, and
-    /// lowering it would only ruin the image.
+    /// presentation. Both rasterizers do it: in software see [`GlState::set_downscale`], on the
+    /// GPU see `GpuState::set_downscale`, which mirrors it. On a weak GPU the fill and the
+    /// bandwidth saved are the point; the image gets blockier.
     fn set_downscale(&mut self, _downscale: usize) {}
 
     /// State calls sent to the GPU and how many the mirror spared. Zero in software.
@@ -1481,13 +1481,12 @@ impl GlState {
 
     /// The reduction of the 3D internal resolution: 1 is native, 2 is half, 4 is a quarter.
     ///
-    /// **Only the CPU rasterizer reduces.** Here filling costs CPU and scales with the frame
-    /// area: drawing 320×240 is a quarter of the work of 640×480. Presentation stays at 640×480 —
-    /// [`GlState::frame_rgb565`] already knows how to resample from a smaller surface, which is
-    /// the `EGL_QUALCOMM_surface_scale` path.
+    /// Here filling costs CPU and scales with the frame area: drawing 320×240 is a quarter of the
+    /// work of 640×480. Presentation stays at 640×480 — [`GlState::frame_rgb565`] already knows
+    /// how to resample from a smaller surface, which is the `EGL_QUALCOMM_surface_scale` path.
     ///
-    /// On the GPU, reduction is a different mechanism, and a factor below 1 there would make no
-    /// sense: the Mali is not saturated at 640×480.
+    /// The GPU rasterizer reduces by the same factor (`GpuState::set_downscale`); there the saving
+    /// is fill and bandwidth, which has not been measured on the handhelds yet.
     pub fn set_downscale(&mut self, downscale: usize) {
         // The queue was built at the old size; it becomes pixels before the switch.
         self.flush();
