@@ -662,6 +662,12 @@ pub struct GpuState {
     dirty: bool,
     /// The internal resolution, in multiples of the console frame. See [`Rasterizer::set_scale`].
     scale: usize,
+    /// The divisor of the 3D internal resolution. See [`GpuState::set_downscale`].
+    ///
+    /// 1 is off; 2 draws at half the frame and enlarges on readback or presentation. The
+    /// attachment is `measured * scale / downscale`, and the viewport and scissor follow the
+    /// same ratio.
+    downscale: usize,
     /// The frame reduced to the console size, where readbacks come from when `scale > 1`.
     downscaled: Option<(glow::Framebuffer, glow::Texture, (usize, usize))>,
     /// The front: the copy of the last presented frame, while the game is already drawing the next
@@ -729,9 +735,13 @@ struct Destination {
     fbo: glow::Framebuffer,
     color: glow::Texture,
     depth: glow::Renderbuffer,
-    /// In console pixels; the attachment has `(measured.0 + 2 * extra, measured.1) * scale`.
+    /// In console pixels; the attachment has
+    /// `(measured.0 + 2 * extra, measured.1) * scale / downscale`.
     measured: (usize, usize),
     scale: usize,
+    /// The divisor of the 3D internal resolution. 1 is off; 2 draws at half and enlarges on
+    /// readback or presentation. See [`GpuState::set_downscale`].
+    downscale: usize,
     /// The extra columns on each side, in console pixels, for the wide aspect ratio.
     extra: usize,
     samples: usize,
@@ -841,6 +851,7 @@ impl GpuState {
             pixels: Vec::new(),
             dirty: true,
             scale: 1,
+            downscale: 1,
             ratio: None,
             in_perspective: false,
             external_fbo: None,
@@ -893,6 +904,13 @@ impl GpuState {
     /// black screen — and the GPU worked just as hard. The symptom was exactly that: **GPU busy and
     /// nothing on screen**.
     fn draw_target(&self) -> Option<glow::Framebuffer> {
+        // With reduction the target is always our small attachment — even with an external
+        // framebuffer. A reduced viewport in a full-size FBO would draw a stamp in a corner with the
+        // rest stale; the small attachment goes whole to the frontend at the end of the frame (see
+        // [`GpuState::amplify_to_frontend`]).
+        if self.downscale > 1 {
+            return self.frame.as_ref().map(Destination::drawing);
+        }
         match self.external_fbo {
             // `0` is the framebuffer already bound; the frontend is the one in charge of it.
             Some(0) => None,
@@ -901,11 +919,69 @@ impl GpuState {
         }
     }
 
+    /// Enlarges the small attachment into the frontend's framebuffer at the end of the frame.
+    ///
+    /// It exists because with reduction the drawing goes into our own attachment even when the
+    /// frontend provides a framebuffer (see [`GpuState::draw_target`]): without this copy the
+    /// frontend would present what is in its own framebuffer, which is not this frame. One linear
+    /// blit per frame is the price — smaller than the fragments it saves, which is the whole
+    /// accounting of the reduction.
+    ///
+    /// Its own method, and not from the trait: only the GPU has an attachment and a frontend.
+    fn amplify_to_frontend(&mut self) {
+        let Some((fbo, scale, downscale, extra)) = self
+            .frame
+            .as_ref()
+            .map(|d| (d.fbo, d.scale, d.downscale.max(1), d.extra))
+        else {
+            return;
+        };
+        self.resolve();
+        let gl = &self.gl;
+        unsafe {
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+            let target = match self.external_fbo {
+                Some(0) => None,
+                Some(id) => std::num::NonZeroU32::new(id).map(glow::NativeFramebuffer),
+                None => return,
+            };
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, target);
+            gl.disable(glow::SCISSOR_TEST);
+            self.forget_scissor();
+            // The source is the small attachment; the destination is the whole console, which is
+            // the size of the frontend's framebuffer. `usize` first so the division does not
+            // truncate early.
+            let (fw, fh) = self.state.frame_size();
+            let (width, height) = (
+                ((fw + 2 * extra) * scale / downscale) as i32,
+                (fh * scale / downscale) as i32,
+            );
+            gl.blit_framebuffer(
+                0,
+                0,
+                width,
+                height,
+                0,
+                0,
+                fw as i32,
+                fh as i32,
+                glow::COLOR_BUFFER_BIT,
+                glow::LINEAR,
+            );
+            gl.bind_framebuffer(glow::FRAMEBUFFER, target);
+        }
+    }
+
     fn dest(&mut self) {
         let measured = self.state.frame_size();
-        let (scale, samples, extra) = (self.scale, self.samples, self.extra());
+        let (scale, downscale, samples, extra) =
+            (self.scale, self.downscale.max(1), self.samples, self.extra());
         if self.frame.as_ref().is_some_and(|d| {
-            d.measured == measured && d.scale == scale && d.samples == samples && d.extra == extra
+            d.measured == measured
+                && d.scale == scale
+                && d.downscale == downscale
+                && d.samples == samples
+                && d.extra == extra
         }) {
             let target = self.draw_target();
             unsafe { self.gl.bind_framebuffer(glow::FRAMEBUFFER, target) };
@@ -919,8 +995,8 @@ impl GpuState {
                 release_target(gl, old);
             }
             let (width, height) = (
-                ((measured.0 + 2 * extra) * scale) as i32,
-                (measured.1 * scale) as i32,
+                (((measured.0 + 2 * extra) * scale) / downscale) as i32,
+                ((measured.1 * scale) / downscale) as i32,
             );
             let color = gl.create_texture().expect("color texture");
             gl.bind_texture(glow::TEXTURE_2D, Some(color));
@@ -1038,6 +1114,7 @@ impl GpuState {
                 depth,
                 measured,
                 scale,
+                downscale,
                 extra,
                 samples,
                 multi,
@@ -1122,9 +1199,10 @@ impl GpuState {
         let Some(dest) = self.frame.as_ref() else {
             return;
         };
+        let divisor = dest.downscale.max(1);
         let (w, h) = (
-            ((dest.measured.0 + 2 * dest.extra) * dest.scale) as i32,
-            (dest.measured.1 * dest.scale) as i32,
+            (((dest.measured.0 + 2 * dest.extra) * dest.scale) / divisor) as i32,
+            ((dest.measured.1 * dest.scale) / divisor) as i32,
         );
         let origin = dest.fbo;
         let gl = self.gl.clone();
@@ -1209,9 +1287,10 @@ impl GpuState {
         let Some((multi, _)) = dest.multi else {
             return;
         };
+        let divisor = dest.downscale.max(1);
         let (w, h) = (
-            ((dest.measured.0 + 2 * dest.extra) * dest.scale) as i32,
-            (dest.measured.1 * dest.scale) as i32,
+            (((dest.measured.0 + 2 * dest.extra) * dest.scale) / divisor) as i32,
+            ((dest.measured.1 * dest.scale) / divisor) as i32,
         );
         let gl = &self.gl;
         unsafe {
@@ -1553,9 +1632,17 @@ impl GpuState {
         let mut sent_n = 0u64;
         let mut p_n = 0u64;
         unsafe {
-            // The viewport comes in console pixels; the attachment is `scale` times larger.
-            let n = self.scale as i32;
-            let viewport = (x * n, y * n, w.max(0) * n, h.max(0) * n);
+            // The viewport comes in console pixels; the attachment is `scale / downscale` times
+            // larger. With the allowed factors (1, 2, 4 over 640×480) the division is exact, and in
+            // an arbitrary viewport the error is less than one attachment pixel.
+            let (up, down) = (self.scale as i32, self.downscale.max(1) as i32);
+            let on_attachment = |v: i32| v * up / down;
+            let viewport = (
+                on_attachment(x),
+                on_attachment(y),
+                on_attachment(w.max(0)),
+                on_attachment(h.max(0)),
+            );
             if Mirror::changed(&mut m.viewport, viewport, &mut sent_n, &mut p_n) {
                 gl.viewport(viewport.0, viewport.1, viewport.2, viewport.3);
             }
@@ -1582,7 +1669,12 @@ impl GpuState {
             }
             if e.scissor_enabled {
                 let (sx, sy, sw, sh) = scissor_on_attachment(e.scissor, self.state.surface(), extra);
-                let scissor = (sx * n, sy * n, sw.max(0) * n, sh.max(0) * n);
+                let scissor = (
+                    on_attachment(sx),
+                    on_attachment(sy),
+                    on_attachment(sw.max(0)),
+                    on_attachment(sh.max(0)),
+                );
                 if Mirror::changed(&mut m.scissor, scissor, &mut sent_n, &mut p_n) {
                     gl.scissor(scissor.0, scissor.1, scissor.2, scissor.3);
                 }
@@ -1923,7 +2015,10 @@ impl GpuState {
         let from_front = presented && self.front_valid && self.external_fbo.is_none();
         // The frontend's framebuffer does not go through our resolve. On the internal path,
         // resolve MSAA before reading — except for the front, which is already the resolved copy.
-        if self.external_fbo.is_none() && !from_front {
+        // With reduction the drawing went into our own attachment even with an external
+        // framebuffer (see [`GpuState::draw_target`]), so the resolve applies there too: reading
+        // the multisample attachment without it is black.
+        if (self.external_fbo.is_none() || self.downscale > 1) && !from_front {
             self.resolve();
         }
         let origin = match from_front {
@@ -1931,7 +2026,11 @@ impl GpuState {
             false => self.frame.as_ref().map(|d| d.fbo),
         };
         let extra = self.frame.as_ref().map_or(0, |d| d.extra) as i32;
-        if self.scale <= 1 && extra == 0 {
+        // Direct read only when the attachment is the console's own size: net factor 1 and no
+        // sides. With reduction the drawing sits in our own attachment even when the frontend
+        // provided one (see [`GpuState::draw_target`]), and reading the frontend's would return the
+        // previous frame.
+        if self.scale <= 1 && self.downscale <= 1 && extra == 0 {
             let fbo = match self.external_fbo {
                 Some(_) => self.draw_target(),
                 None => origin,
@@ -1941,7 +2040,10 @@ impl GpuState {
         }
         let measured = self.state.frame_size();
         let (fw, fh) = (measured.0 as i32, measured.1 as i32);
-        let n = self.scale as i32;
+        // The attachment is `scale / downscale` times the console: the blit source is its center
+        // and the destination is the whole console, in both directions.
+        let (up, down) = (self.scale as i32, self.downscale.max(1) as i32);
+        let on_attachment = |v: i32| v * up / down;
         let gl = &self.gl;
         unsafe {
             if self.downscaled.as_ref().is_none_or(|r| r.2 != measured) {
@@ -1982,10 +2084,10 @@ impl GpuState {
             // At a wide aspect ratio, the game reads only the center: that is where the 640×480
             // image it drew is, and the sides are ours.
             gl.blit_framebuffer(
-                extra * n,
+                on_attachment(extra),
                 0,
-                (extra + fw) * n,
-                fh * n,
+                on_attachment(extra + fw),
+                on_attachment(fh),
                 0,
                 0,
                 fw,
@@ -3058,6 +3160,12 @@ impl Rasterizer for GpuState {
         if self.external_fbo.is_none() || self.gpu.is_dead() {
             return;
         }
+        // With reduction the drawing is in our own small attachment: enlarge it into the
+        // frontend's framebuffer before letting go, or the frontend would present the previous
+        // frame.
+        if self.downscale > 1 {
+            self.amplify_to_frontend();
+        }
         let gl = &self.gl;
         unsafe {
             gl.bind_vertex_array(None);
@@ -4000,6 +4108,31 @@ impl Rasterizer for GpuState {
         self.hand_back_context();
     }
 
+    fn set_downscale(&mut self, downscale: usize) {
+        // Without a reliable blit there is no enlarging the small attachment back to the console,
+        // and reduction is exactly that: the smaller drawing enlarged before any read or
+        // presentation. Staying at 1 is the right answer — see [`Rasterizer::set_scale`].
+        if !self.blit_reliable {
+            return;
+        }
+        self.flush();
+        // The same values as the processor: 1 turns it off, and above 4 the attachment becomes a
+        // thumbnail.
+        let new = match downscale {
+            0 | 1 => 1,
+            n => n.min(4),
+        };
+        if new != self.downscale {
+            self.downscale = new;
+            self.dirty = true;
+            crate::logging!(
+                crate::logging::Level::Info,
+                "gl",
+                "3D internal resolution on the GPU reduced to 1/{new} of the frame"
+            );
+        }
+    }
+
     fn set_scale(&mut self, scale: usize) {
         // Without a reliable blit there is no downscaling of the big frame, and scaling is exactly
         // that: the larger drawing reduced before any read. Staying at 1x is the right answer.
@@ -4027,7 +4160,11 @@ impl Rasterizer for GpuState {
     fn read_large_frame(&mut self) -> Option<(usize, usize, Vec<u8>)> {
         self.flush();
         let extra = self.extra();
-        if self.scale <= 1 && extra == 0 {
+        // A "large frame" exists only when the attachment is larger than the console: net factor
+        // above 1. With reduction the attachment is smaller, and the console comes out through the
+        // readback path: returning the small attachment as "large" would show the thumbnail instead
+        // of the photo.
+        if self.scale <= self.downscale.max(1) && extra == 0 {
             return None;
         }
         self.dest();
@@ -4038,7 +4175,11 @@ impl Rasterizer for GpuState {
             false => self.resolve(),
         }
         let (sw, sh) = self.state.surface();
-        let (w, h) = ((sw + 2 * extra) * self.scale, sh * self.scale);
+        let r = self.downscale.max(1);
+        let (w, h) = (
+            ((sw + 2 * extra) * self.scale) / r,
+            (sh * self.scale) / r,
+        );
         let mut bytes = vec![0u8; w * h * 4];
         unsafe {
             self.gl.read_pixels(
@@ -4112,7 +4253,11 @@ impl Rasterizer for GpuState {
 
     fn gpu_frame(&self) -> Option<GpuFrame> {
         let dest = self.frame.as_ref()?;
-        if dest.scale <= 1 && dest.extra == 0 {
+        // The shortcut applies when the attachment differs from the console, larger or smaller:
+        // with reduction the small texture is enlarged by whoever presents it, with no trip back
+        // to the CPU — which is the saving. Only the net factor 1 dispenses the shortcut, as
+        // before. Clip and ratio are fractions and hold the same on the small attachment.
+        if dest.scale == dest.downscale.max(1) && dest.extra == 0 {
             return None;
         }
         let (fw, fh) = dest.measured;
@@ -4560,6 +4705,158 @@ mod tests {
         let frame = large.gpu_frame().expect("large texture for the window");
         assert_eq!(frame.clip, [1.0, 1.0]);
         assert!(native.gpu_frame().is_none(), "at scale 1 the window uses the usual screen");
+    }
+
+    /// With reduction the attachment shrinks and the readback enlarges back to console size.
+    ///
+    /// The mirror of the scale test: the same triangle drawn on an 8×8 attachment, read at 16×16,
+    /// with the same interior pixels — far from the diagonal so the linear upscale does not mix
+    /// them — and the full clip rectangle on the texture the window stretches.
+    #[test]
+    fn with_downscale_the_readback_enlarges_to_console_size() {
+        let (width, height) = (16, 16);
+        let Some((mut native, mut sw)) = pair(width, height) else {
+            return;
+        };
+        let Ok(mut small) = GpuState::create(width, height, None) else {
+            return;
+        };
+        small.set_downscale(2);
+        if small.downscale != 2 {
+            println!("graphics card without a reliable blit: reduction stays off");
+            return;
+        }
+        let scene = |r: &mut dyn Rasterizer| {
+            r.set_viewport(0, 0, width as i32, height as i32);
+            r.set_clear_color([0.0, 0.0, 1.0, 1.0]);
+            r.clear(gles::GL_COLOR_BUFFER_BIT);
+            let corner = |x: f32, y: f32| Vertex {
+                position: [x, y, 0.0, 1.0],
+                color: [1.0, 0.0, 0.0, 1.0],
+                uv: DEFAULT_UV,
+                uv1: DEFAULT_UV,
+                normal: [0.0, 0.0, 1.0],
+                fog: 1.0,
+            };
+            r.draw(
+                gles::GL_TRIANGLES,
+                &[corner(-1.0, 1.0), corner(-1.0, -1.0), corner(1.0, 1.0)],
+            );
+        };
+        let (a, _) = render_both(&mut native, &mut sw, width, height, scene);
+        scene(&mut small);
+        let mut b = Vec::new();
+        small.frame_rgb565(width, height, &mut b);
+        assert_eq!(b.len(), a.len(), "the read comes out at the console size");
+        assert_eq!(
+            pixel(&b, width, 2, 2),
+            pixel(&a, width, 2, 2),
+            "red interior at reduction 2"
+        );
+        assert_eq!(
+            pixel(&b, width, 13, 13),
+            pixel(&a, width, 13, 13),
+            "blue interior at reduction 2"
+        );
+        let frame = small
+            .gpu_frame()
+            .expect("small texture for the window to stretch");
+        assert_eq!(frame.clip, [1.0, 1.0]);
+    }
+
+    /// With reduction and an external framebuffer, the frontend receives the enlarged frame.
+    ///
+    /// Without the end-of-frame blit the small viewport would draw a stamp in a corner of the
+    /// frontend's FBO with the rest stale — and the game's readback would come from the empty
+    /// attachment. The proof draws the red triangle, hands it back and reads the "frontend" FBO:
+    /// the interior has to be red and the opposite corner blue.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn with_downscale_the_frontend_receives_the_enlarged_frame() {
+        use glow::HasContext as _;
+
+        let (width, height) = (16, 16);
+        let Some((context, gl)) = borrowed_gpu() else {
+            return;
+        };
+        let Some(mut state) = borrowed_state(width, height, &gl) else {
+            return;
+        };
+        let _ = &context;
+        // The "frontend" FBO, at the console size, as `get_current_framebuffer` would hand it.
+        let fbo = unsafe {
+            let texture = gl.create_texture().unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            let fbo = gl.create_framebuffer().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            // Green on purpose: if the blit does not happen, that is what the read finds.
+            gl.clear_color(0.0, 1.0, 0.0, 1.0);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+            fbo
+        };
+        state.draw_to_fbo(Some(fbo.0.get()));
+        state.set_downscale(2);
+        if state.downscale != 2 {
+            println!("graphics card without a reliable blit: reduction stays off");
+            return;
+        }
+        state.set_viewport(0, 0, width as i32, height as i32);
+        state.set_clear_color([0.0, 0.0, 1.0, 1.0]);
+        state.clear(gles::GL_COLOR_BUFFER_BIT);
+        let corner = |x: f32, y: f32| Vertex {
+            position: [x, y, 0.0, 1.0],
+            color: [1.0, 0.0, 0.0, 1.0],
+            uv: DEFAULT_UV,
+            uv1: DEFAULT_UV,
+            normal: [0.0, 0.0, 1.0],
+            fog: 1.0,
+        };
+        state.draw(
+            gles::GL_TRIANGLES,
+            &[corner(-1.0, 1.0), corner(-1.0, -1.0), corner(1.0, 1.0)],
+        );
+        state.flush();
+        state.hand_back_to_frontend();
+        let frame: Vec<u8> = unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            let mut bytes = vec![0u8; width * height * 4];
+            gl.read_pixels(
+                0,
+                0,
+                width as i32,
+                height as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut bytes)),
+            );
+            bytes
+        };
+        // Far from the diagonal so the linear upscale does not mix: red interior and blue corner,
+        // in the frontend's FBO, at 16×16.
+        let pixel = |x: usize, y: usize| {
+            let i = (y * width + x) * 4;
+            (frame[i], frame[i + 1], frame[i + 2])
+        };
+        assert_eq!(pixel(2, 2), (255, 0, 0), "the triangle did not reach the frontend");
+        assert_eq!(pixel(13, 13), (0, 0, 255), "the background did not reach the frontend");
     }
 
     /// With antialiasing the triangle's edge mixes the two colors, and the interior stays as it

@@ -438,6 +438,12 @@ fn main() -> ExitCode {
                 .find_map(|a| a.strip_prefix("--scale="))
                 .and_then(|n| n.parse::<usize>().ok())
                 .unwrap_or(1);
+            // The 3D internal resolution reduction (0.5x, 0.25x), for the windowless bench.
+            let downscale = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--downscale="))
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(1);
             let number = |prefix: &str| {
                 args.iter()
                     .find_map(|a| a.strip_prefix(prefix))
@@ -491,8 +497,22 @@ fn main() -> ExitCode {
                 None => None,
             };
             report(windowless_session(
-                &args[1], seconds, dump, &keys, &shots, gpu, serial, z_wheel, scale, enhancements,
-                profile, boomerang, ports, tracing, trace_filter,
+                &args[1],
+                seconds,
+                dump,
+                &keys,
+                &shots,
+                gpu,
+                serial,
+                z_wheel,
+                scale,
+                downscale,
+                enhancements,
+                profile,
+                boomerang,
+                ports,
+                tracing,
+                trace_filter,
             ))
         }
         _ => {
@@ -507,7 +527,7 @@ fn main() -> ExitCode {
                              [--ports=pad|keyboard|none,...] [--key-names=ms:name,...]"
             );
             eprintln!(
-                "     zeebx session <file.zip> [--seconds=N] [--keys=ms:button,...] [--dump=FRAME.bmp] [--shots=ms,...] [--gpu] [--serial=PATH] [--factory] [--no-end-of-life] [--no-transitions] [--scale=N] [--msaa=N] [--aniso=N] [--profile[=MS]] [--boomerang] [--motion=ms:x:y:z,...] [--wiimote] [--aspect=16:9]
+                "     zeebx session <file.zip> [--seconds=N] [--keys=ms:button,...] [--dump=FRAME.bmp] [--shots=ms,...] [--gpu] [--serial=PATH] [--factory] [--no-end-of-life] [--no-transitions] [--scale=N] [--downscale=N] [--msaa=N] [--aniso=N] [--profile[=MS]] [--boomerang] [--motion=ms:x:y:z,...] [--wiimote] [--aspect=16:9]
                              [--ports=pad,pad] [--dpad-on-axes] [--dump-surfaces=DIR]  (the window's session, without a window)"
             );
             eprintln!(
@@ -1325,6 +1345,7 @@ fn windowless_session(
     serial: Option<&str>,
     z_wheel: ui::settings::ZWheel,
     scale: usize,
+    downscale: usize,
     enhancements: (usize, usize),
     profile: Option<u32>,
     boomerang: Option<Vec<(u32, [f32; 3])>>,
@@ -1359,6 +1380,7 @@ fn windowless_session(
     )
     .map_err(|err| format!("{err:?}"))?;
     session.set_internal_resolution(scale);
+    session.set_downscale(downscale);
     session.set_aspect_ratio(aspect_ratio_from_cli());
     session.set_enhancements(enhancements.0, enhancements.1);
     session.set_tracing(tracing);
@@ -1510,6 +1532,7 @@ fn windowless_session(
             )
             .map_err(|err| format!("{err:?}"))?;
             session.set_internal_resolution(scale);
+            session.set_downscale(downscale);
             session.set_aspect_ratio(aspect_ratio_from_cli());
             session.set_enhancements(enhancements.0, enhancements.1);
             session.set_installed_applets(

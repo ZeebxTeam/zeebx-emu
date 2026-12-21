@@ -1073,8 +1073,8 @@ pub fn examine(file: &Path, virtual_ms: u32, cap: Duration) -> Report {
     // on the virtual clock — the same cadence the Libretro frontend uses — and the pop count comes
     // from there.
     let mixer = session.record_audio(SAMPLE_RATE);
-    // **The reduction of the internal resolution, to measure what it buys.** Only the CPU
-    // rasterizer uses it; see [`crate::video::rasterizer::GlState::set_downscale`].
+    // **The reduction of the internal resolution, to measure what it buys.** Both rasterizers
+    // use it; see [`crate::video::rasterizer::GlState::set_downscale`].
     if let Ok(value) = crate::config::env_var("ZEEBX_ROM_DOWNSCALE")
         && let Ok(n) = value.trim().parse::<usize>()
     {
