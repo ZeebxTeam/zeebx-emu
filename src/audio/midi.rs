@@ -731,18 +731,23 @@ pub fn decode_nonblocking(data: &[u8]) -> Option<crate::audio::wav::Sound> {
     // voice. The worker adds the fill time and excludes the queue wait, so two songs requested in
     // a row do not make the second report the first one's work.
     let caller = started.elapsed();
-    let job = Job {
-        live: std::sync::Arc::downgrade(&live),
-        released: part.released,
-        tables: part.tables,
-        total,
-        bytes: data.len(),
-        caller,
-    };
-    match midi_worker() {
-        Some(worker) => worker.submit(job),
-        None => synthesize_job(job),
-    }
+    let bytes = data.len();
+    let job = crate::audio::offload::Job::new(std::sync::Arc::downgrade(&live), move |weak| {
+        let synth = std::time::Instant::now();
+        let completed = fill_live(weak, &part.released, &part.tables, total);
+        if completed {
+            log_timbre_done(bytes, total, caller + synth.elapsed());
+        } else {
+            crate::logging!(
+                crate::logging::Level::Debug,
+                "midi",
+                "timbre table: {} bytes of SMF abandoned after {:.1}ms",
+                bytes,
+                synth.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    });
+    crate::audio::offload::submit(job);
     Some(sound)
 }
 
@@ -755,144 +760,6 @@ fn log_timbre_done(bytes: usize, samples: usize, elapsed: std::time::Duration) {
         samples as f64 / f64::from(RATE),
         elapsed.as_secs_f64() * 1000.0
     );
-}
-
-/// One track waiting for (or running on) the single synthesis worker.
-struct Job {
-    /// Weak on purpose: the worker does not keep a dropped song alive. If the game replaces the
-    /// music or closes the object, the next window sees the sound gone and stops instead of
-    /// finishing a track nobody will hear.
-    live: std::sync::Weak<crate::audio::wav::LiveBuffer>,
-    released: Vec<Voice>,
-    tables: Vec<Wavetable>,
-    total: usize,
-    bytes: usize,
-    /// Time already spent on the caller: `prepare`, buffer allocation and checkout.
-    caller: std::time::Duration,
-}
-
-struct MidiWorker {
-    jobs: std::sync::Mutex<std::collections::VecDeque<Job>>,
-    wake: std::sync::Condvar,
-}
-
-impl MidiWorker {
-    fn submit(&self, job: Job) {
-        let mut jobs = match self.jobs.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        // A game that switches tracks quickly can leave dead work in the queue; its `Part` is
-        // megabytes, and the worker is still busy with the current song. Dropping the dead ones
-        // before pushing keeps the queue from holding scores that can no longer be heard.
-        jobs.retain(|queued| queued.live.upgrade().is_some());
-        jobs.push_back(job);
-        self.wake.notify_one();
-    }
-}
-
-/// The one persistent MIDI worker, created on first long track.
-///
-/// One worker and not one thread per song: Double Dragon hands two 48 s tracks at startup, and one
-/// thread each would double the CPU contention on the handheld; a detached thread also kept the
-/// `LiveBuffer` and the parsed score alive until the end even after the music was replaced. The
-/// queue plus the `Weak` handle gives cancellation and keeps memory bounded.
-fn midi_worker() -> Option<&'static std::sync::Arc<MidiWorker>> {
-    static WORKER: std::sync::OnceLock<Option<std::sync::Arc<MidiWorker>>> =
-        std::sync::OnceLock::new();
-    WORKER
-        .get_or_init(|| {
-            let worker = std::sync::Arc::new(MidiWorker {
-                jobs: std::sync::Mutex::new(std::collections::VecDeque::new()),
-                wake: std::sync::Condvar::new(),
-            });
-            let for_thread = std::sync::Arc::clone(&worker);
-            match std::thread::Builder::new()
-                .name("zeebx-midi".into())
-                .stack_size(128 * 1024)
-                .spawn(move || midi_worker_loop(&for_thread))
-            {
-                Ok(_) => Some(worker),
-                Err(_) => None,
-            }
-        })
-        .as_ref()
-}
-
-fn midi_worker_loop(worker: &MidiWorker) {
-    worker_low_priority();
-    loop {
-        let job = {
-            let mut jobs = match worker.jobs.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            loop {
-                if let Some(job) = jobs.pop_front() {
-                    if job.live.upgrade().is_some() {
-                        break job;
-                    }
-                    continue;
-                }
-                jobs = match worker.wake.wait(jobs) {
-                    Ok(guard) => guard,
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-            }
-        };
-        synthesize_job(job);
-    }
-}
-
-fn synthesize_job(job: Job) {
-    if job.live.upgrade().is_none() {
-        return;
-    }
-    let started = std::time::Instant::now();
-    let completed = fill_live(&job.live, &job.released, &job.tables, job.total);
-    if completed {
-        log_timbre_done(job.bytes, job.total, job.caller + started.elapsed());
-    } else {
-        crate::logging!(
-            crate::logging::Level::Debug,
-            "midi",
-            "timbre table: {} bytes of SMF abandoned after {:.1}ms",
-            job.bytes,
-            started.elapsed().as_secs_f64() * 1000.0
-        );
-    }
-}
-
-/// Lowers the synthesis worker's share of the CPU so the emulator and the rasterizer get the core
-/// first.
-///
-/// On Linux, `nice` 10 is a compromise: the worker still has to outpace playback — in the paired
-/// H700 run it synthesized 48 s of audio in 2.35–2.42 s, about 20x real time — and nice 19 can
-/// starve it on a loaded handheld. The Vita keeps its own priority call (191 is the bottom of the
-/// user range).
-fn worker_low_priority() {
-    #[cfg(target_os = "vita")]
-    vita_low_priority();
-    #[cfg(target_os = "linux")]
-    unsafe {
-        let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 10);
-    }
-}
-
-/// The Vita's user range goes from 64 (the most urgent) to 191. The game and the
-/// filling stay at the top; the music waits for the leftovers.
-#[cfg(target_os = "vita")]
-fn vita_low_priority() {
-    unsafe extern "C" {
-        fn sceKernelGetThreadId() -> i32;
-        fn sceKernelChangeThreadPriority(thid: i32, priority: i32) -> i32;
-    }
-    unsafe {
-        let id = sceKernelGetThreadId();
-        if id > 0 {
-            let _ = sceKernelChangeThreadPriority(id, 191);
-        }
-    }
 }
 
 struct Part {

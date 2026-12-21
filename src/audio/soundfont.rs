@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::audio::wav::Sound;
+use crate::audio::wav::{LiveBuffer, Sound};
 
 /// Duration cap for a synthesized song, in seconds.
 ///
@@ -406,12 +406,17 @@ pub fn open(path: &Path) -> Option<Arc<Bank>> {
     Some(soundfont)
 }
 
-/// Plays an SMF score with the bank, returning mono PCM at the requested rate.
+/// Builds the sequencer with the score already loaded, ready to render.
 ///
-/// `None` when the bank doesn't open, when the bytes aren't an SMF that `rustysynth` accepts, or
-/// when no sample is left — and then the caller moves on to the wavetable.
-pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
-    let t0 = Instant::now();
+/// The parse and the synthesizer setup stay on the caller: measured on the desktop at 0.12 ms
+/// and 1.3–6.7 ms for a 48 s track, and every refusal (`rate` outside what `rustysynth` takes, a
+/// score it rejects) has to come back as `None` right here, so the caller falls back to the
+/// wavetable exactly as it did with [`play`]. The long loop is what moves to the worker.
+fn prepare_sequence(
+    soundfont: &Bank,
+    bytes: &[u8],
+    rate: u32,
+) -> Option<(rustysynth::MidiFileSequencer, f64)> {
     let mut reader = std::io::Cursor::new(bytes);
     let midi = rustysynth::MidiFile::new(&mut reader).ok()?;
     let length = midi.get_length().min(MAX_SECONDS);
@@ -428,11 +433,28 @@ pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
     synthesizer.set_master_volume(MASTER_VOLUME);
     let mut sequence = rustysynth::MidiFileSequencer::new(synthesizer);
     sequence.play(&Arc::new(midi), false);
+    Some((sequence, length))
+}
 
-    let total = ((length + 0.5) * f64::from(rate)) as usize + 1;
+/// Renders the sequencer into mono PCM, up to `total` samples.
+///
+/// `cancelled` is checked once per block — and before allocating the buffer — so a song whose
+/// `Sound` was dropped is abandoned instead of rendered to the end. The blocking [`play`] passes
+/// a closure that never cancels, and so keeps the exact same block order and output.
+fn render_sequence(
+    sequence: &mut rustysynth::MidiFileSequencer,
+    total: usize,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Option<Vec<f32>> {
+    if cancelled() {
+        return None;
+    }
     let mut samples = Vec::with_capacity(total);
     let (mut left, mut right) = (vec![0.0f32; BLOCK], vec![0.0f32; BLOCK]);
     while samples.len() < total {
+        if cancelled() {
+            return None;
+        }
         sequence.render(&mut left, &mut right);
         for i in 0..BLOCK {
             if samples.len() >= total {
@@ -449,10 +471,22 @@ pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
     // The tail: the bank may finish before the declared length, and a sound shorter than the
     // score would make the game think the music ended early.
     samples.resize(total, 0.0);
+    Some(samples)
+}
+
+/// Plays an SMF score with the bank, returning mono PCM at the requested rate.
+///
+/// `None` when the bank doesn't open, when the bytes aren't an SMF that `rustysynth` accepts, or
+/// when no sample is left — and then the caller moves on to the wavetable.
+pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
+    let t0 = Instant::now();
+    let (mut sequence, length) = prepare_sequence(soundfont, bytes, rate)?;
+    let total = ((length + 0.5) * f64::from(rate)) as usize + 1;
     // **Limit, don't normalize.** The gain was already applied once, fixed, in the synthesizer's
     // master volume (see [`MASTER_VOLUME`]): all that's left here is keeping a dense sum from
     // going over the ceiling and clipping. A song that came out quiet **stays** quiet, because
     // that's how it is.
+    let mut samples = render_sequence(&mut sequence, total, &mut || false)?;
     let peak = limit(&mut samples);
     let elapsed = t0.elapsed();
     crate::logging!(
@@ -468,6 +502,86 @@ pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
         if elapsed.as_secs_f64() > 0.0 { length / elapsed.as_secs_f64() } else { 0.0 }
     );
     Some(Sound::create(rate, 1, samples))
+}
+
+/// Starts playing a score with the bank without holding up the caller.
+///
+/// The parse and the sequencer setup stay here (they can refuse, and the caller must be able to
+/// fall back to the wavetable); the render loop and `limit()` — 358–361 ms for a 48 s track on
+/// the desktop, against 0.12 ms of parse — go to the persistent synthesis worker.
+///
+/// **The whole buffer is published at once, not in windows.** `limit()` needs the global peak of
+/// the song before scaling anything, so no sample can be shown before the last one is rendered.
+/// The worker keeps its own `Vec`, applies the limiter and installs the finished samples into the
+/// `LiveBuffer` under a `Release`; the mixer holds the voice at the start until `reaches()` turns
+/// true, while the game keeps running. The result is identical to [`play`], sample for sample.
+pub fn play_nonblocking(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
+    let started = Instant::now();
+    let (sequence, length) = prepare_sequence(soundfont, bytes, rate)?;
+    let total = ((length + 0.5) * f64::from(rate)) as usize + 1;
+    let live = Arc::new(LiveBuffer::pending_f32(total));
+    let sound = Sound::synthesizing(rate, 1, Arc::clone(&live));
+    // The caller's share of the clock; the worker adds only its own render and limit, not the
+    // wait behind an earlier song.
+    let caller = started.elapsed();
+    let bytes_len = bytes.len();
+    let job = crate::audio::offload::Job::new(Arc::downgrade(&live), move |weak| {
+        synthesize_bank(weak, sequence, total, rate, length, bytes_len, caller);
+    });
+    crate::audio::offload::submit(job);
+    Some(sound)
+}
+
+fn synthesize_bank(
+    live: &std::sync::Weak<LiveBuffer>,
+    mut sequence: rustysynth::MidiFileSequencer,
+    total: usize,
+    rate: u32,
+    length: f64,
+    bytes_len: usize,
+    caller: std::time::Duration,
+) {
+    if live.upgrade().is_none() {
+        return;
+    }
+    let started = Instant::now();
+    let Some(mut samples) =
+        render_sequence(&mut sequence, total, &mut || live.upgrade().is_none())
+    else {
+        log_bank_abandoned(bytes_len, started.elapsed());
+        return;
+    };
+    let peak = limit(&mut samples);
+    // The sound may have been dropped while the last block was rendering; installing after the
+    // upgrade would resurrect a buffer nobody holds.
+    let Some(live) = live.upgrade() else {
+        log_bank_abandoned(bytes_len, started.elapsed());
+        return;
+    };
+    live.install_f32(samples);
+    let elapsed = caller + started.elapsed();
+    crate::logging!(
+        crate::logging::Level::Info,
+        "midi",
+        "bank: {} bytes of SMF -> {:.1}s of audio ({} samples @ {}Hz, raw peak {:.3}) synthesized in {:.1}ms ({:.2}x real time)",
+        bytes_len,
+        length,
+        total,
+        rate,
+        peak,
+        elapsed.as_secs_f64() * 1000.0,
+        if elapsed.as_secs_f64() > 0.0 { length / elapsed.as_secs_f64() } else { 0.0 }
+    );
+}
+
+fn log_bank_abandoned(bytes_len: usize, elapsed: std::time::Duration) {
+    crate::logging!(
+        crate::logging::Level::Debug,
+        "midi",
+        "bank: {} bytes of SMF abandoned after {:.1}ms",
+        bytes_len,
+        elapsed.as_secs_f64() * 1000.0
+    );
 }
 
 /// Lowers the volume only when the peak went over [`CAP`]. Returns the peak **before** touching it.
@@ -900,6 +1014,125 @@ mod tests {
             "sound too short: {} samples",
             sound.samples.len()
         );
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    fn wait_bank(sound: &Sound) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !sound.reaches(sound.n_samples().saturating_sub(1)) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the bank render did not finish"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// The non-blocking bank path has to produce **the same samples** as the blocking one: the
+    /// limiter's factor is global, so publishing windows before the end would change the audio.
+    #[test]
+    fn the_nonblocking_bank_is_sample_exact() {
+        let dir = std::env::temp_dir().join("zeebx-banco-mta2-exato.sf2");
+        std::fs::write(&dir, minimal_bank()).expect("writes the bank");
+        let bank = open(&dir).expect("the minimal bank opens");
+        let bytes = one_note(0, 69, 240);
+        let full = play(&bank, &bytes, 44_100).expect("blocking plays");
+        let live = play_nonblocking(&bank, &bytes, 44_100).expect("non-blocking plays");
+        assert_eq!((live.rate, live.channels), (full.rate, full.channels));
+        assert_eq!(live.n_samples(), full.n_samples());
+        wait_bank(&live);
+        for i in 0..full.n_samples() {
+            assert_eq!(
+                full.read(i).to_bits(),
+                live.read(i).to_bits(),
+                "sample {i} differs"
+            );
+        }
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// The same exactness against a real bank (with its effects on, as in production); skipped
+    /// only when there is no bank on disk, like the other real-bank tests.
+    #[test]
+    fn the_nonblocking_real_bank_is_sample_exact() {
+        let Some(path) = test_bank() else {
+            eprintln!("no .sf2 bank on disk: test skipped (use ZEEBX_SOUNDFONT)");
+            return;
+        };
+        let bank = open(&path).expect("the bank opens");
+        let bytes = one_note(0, 69, 240);
+        let full = play(&bank, &bytes, 44_100).expect("blocking plays");
+        let live = play_nonblocking(&bank, &bytes, 44_100).expect("non-blocking plays");
+        assert_eq!(live.n_samples(), full.n_samples());
+        wait_bank(&live);
+        for i in 0..full.n_samples() {
+            assert_eq!(
+                full.read(i).to_bits(),
+                live.read(i).to_bits(),
+                "sample {i} differs"
+            );
+        }
+    }
+
+    /// Two bank songs handed back to back share the single worker and both finish whole.
+    #[test]
+    fn two_nonblocking_bank_songs_share_the_worker() {
+        let dir = std::env::temp_dir().join("zeebx-banco-mta2-duas.sf2");
+        std::fs::write(&dir, minimal_bank()).expect("writes the bank");
+        let bank = open(&dir).expect("the minimal bank opens");
+        let first_bytes = one_note(0, 69, 240);
+        let second_bytes = one_note(0, 61, 240);
+        let first_full = play(&bank, &first_bytes, 44_100).expect("first blocking plays");
+        let second_full = play(&bank, &second_bytes, 44_100).expect("second blocking plays");
+        let first = play_nonblocking(&bank, &first_bytes, 44_100).expect("first plays");
+        let second = play_nonblocking(&bank, &second_bytes, 44_100).expect("second plays");
+        wait_bank(&first);
+        wait_bank(&second);
+        for (full, live) in [(&first_full, &first), (&second_full, &second)] {
+            assert_eq!(live.n_samples(), full.n_samples());
+            for i in 0..full.n_samples() {
+                assert_eq!(
+                    full.read(i).to_bits(),
+                    live.read(i).to_bits(),
+                    "sample {i} differs"
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// A refused score and a refused rate must fail the same way on both paths, before any sound
+    /// object exists — the caller needs `None` to fall back to the wavetable.
+    #[test]
+    fn the_nonblocking_bank_refuses_what_the_blocking_one_refuses() {
+        let dir = std::env::temp_dir().join("zeebx-banco-mta2-recusa.sf2");
+        std::fs::write(&dir, minimal_bank()).expect("writes the bank");
+        let bank = open(&dir).expect("the minimal bank opens");
+        let bytes = one_note(0, 69, 240);
+        assert!(play(&bank, b"not midi", 44_100).is_none());
+        assert!(play_nonblocking(&bank, b"not midi", 44_100).is_none());
+        assert!(play(&bank, &bytes, 1_000).is_none());
+        assert!(play_nonblocking(&bank, &bytes, 1_000).is_none());
+        let _ = std::fs::remove_file(&dir);
+    }
+
+    /// The cancellation hook is polled between blocks: the worker uses it to stop a song whose
+    /// `Sound` was dropped, and the blocking path must never trip it.
+    #[test]
+    fn render_sequence_stops_when_cancelled() {
+        let dir = std::env::temp_dir().join("zeebx-banco-mta2-cancel.sf2");
+        std::fs::write(&dir, minimal_bank()).expect("writes the bank");
+        let bank = open(&dir).expect("the minimal bank opens");
+        let bytes = one_note(0, 69, 240);
+        let (mut sequence, length) = prepare_sequence(&bank, &bytes, 44_100).expect("prepares");
+        let total = ((length + 0.5) * 44_100.0) as usize + 1;
+        let mut calls = 0;
+        let result = render_sequence(&mut sequence, total, &mut || {
+            calls += 1;
+            calls > 1
+        });
+        assert!(result.is_none(), "a cancelled render must return no buffer");
+        assert!(calls >= 2, "the callback has to be polled between blocks");
         let _ = std::fs::remove_file(&dir);
     }
 

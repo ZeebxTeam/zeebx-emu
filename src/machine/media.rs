@@ -580,8 +580,9 @@ impl<C: CpuBackend> Machine<C> {
         let bank = self.sound_bank.as_ref()?;
         // **The bank's rate is not the table's.** See [`crate::audio::soundfont::BANK_RATE`]: the
         // `.sf2` samples are recorded at 44.1 kHz, and synthesizing at 22.05 cut their brightness
-        // before the mixer had any chance to resample back.
-        crate::audio::soundfont::play(bank, bytes, crate::audio::soundfont::rate())
+        // before the mixer had any chance to resample back. The render runs on the MIDI worker;
+        // the parse and the refusal stay here so a broken score still falls back to the table.
+        crate::audio::soundfont::play_nonblocking(bank, bytes, crate::audio::soundfont::rate())
     }
 
     /// Without the feature, the path is always the timbre table.

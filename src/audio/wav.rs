@@ -278,6 +278,37 @@ impl LiveBuffer {
         }
     }
 
+    /// A wide buffer whose samples do not exist yet: the worker allocates and fills them.
+    ///
+    /// Used by the SoundFont path: the caller knows the song's length (the declared duration,
+    /// which the worker respects even when the sequencer ends early) but the ~8.5 MB array is
+    /// created on the worker, after the frame has already moved on. The buffer answers `false`
+    /// to `reaches()` until [`install_f32`](Self::install_f32) publishes it whole.
+    #[cfg(feature = "soundfont")]
+    pub(crate) fn pending_f32(total: usize) -> Self {
+        Self {
+            bytes: total * std::mem::size_of::<f32>(),
+            samples: std::cell::UnsafeCell::new(Vec::new()),
+            compact: std::cell::UnsafeCell::new(Vec::new()),
+            ready: std::sync::atomic::AtomicUsize::new(0),
+            total,
+        }
+    }
+
+    /// Installs the finished wide samples and publishes them atomically.
+    ///
+    /// **The store must happen before the `Release` of `publish`.** A reader checks `ready` with
+    /// `Acquire` before touching `samples`; nobody can see the empty vector while it is being
+    /// replaced, and after the publish the vector is never mutated again.
+    #[cfg(feature = "soundfont")]
+    pub(crate) fn install_f32(&self, samples: Vec<f32>) {
+        debug_assert_eq!(samples.len(), self.total);
+        unsafe {
+            *self.samples.get() = samples;
+        }
+        self.publish(self.total);
+    }
+
     pub(crate) fn total(&self) -> usize {
         self.total
     }

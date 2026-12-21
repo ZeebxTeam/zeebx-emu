@@ -9,6 +9,7 @@
 
 pub mod midi;
 pub mod mp3;
+mod offload;
 pub mod wav;
 
 /// MIDI synthesis backend requested by the user or the frontend.
