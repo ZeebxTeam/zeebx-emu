@@ -23,15 +23,17 @@
 //! The timbre is what **cannot** be checked that way, and it is precisely the part that is a
 //! guess. It is recorded as a hypothesis in use in the report.
 
-/// Rate at which the music is synthesized.
+/// Rate at which the wavetable synthesizes the music.
 ///
 /// 22,050 Hz is the rate of the games' own tracks and half the device's: the mixer resamples
 /// anyway, and synthesizing at 44,100 would double the cost and the memory for treble that does
 /// not exist in the score.
 ///
-/// It is the **same** rate for the wavetable and for the sample bank: the mixer resamples to the
-/// device's rate anyway, and keeping both at the same number makes the comparison between them
-/// one of timbre, not of rate.
+/// This is **only** the wavetable's rate: the sample bank has its own, starting at 44,100 Hz (see
+/// [`crate::audio::soundfont::BANK_RATE`]) and the frontend can change it. Keeping the two at
+/// different numbers is deliberate — each path preserves what its material has —, and the
+/// comparison between them is still one of timbre because the mixer resamples both to the device's
+/// rate anyway.
 pub const RATE: u32 = 22_050;
 
 /// Cap on the synthesized duration, in seconds.
