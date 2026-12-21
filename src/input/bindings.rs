@@ -167,6 +167,13 @@ impl Default for Device {
     }
 }
 
+/// The mapping's name of the real Dragon on Linux. The settings file stores this string as the
+/// host controller's `device`.
+pub const DRAGON_DEVICE_NAME: &str = "Zeebo Dragon (1eaa:0135)";
+
+/// The system name gilrs used for the Dragon before the SDL mapping above renamed it.
+pub const DRAGON_LEGACY_DEVICE_NAME: &str = "My Power Usb Game Pad";
+
 /// One player's mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -833,6 +840,12 @@ impl Player {
         if self.device_kind == Device::Keyboard && self.device.is_some() {
             self.device_kind = Device::Controller;
         }
+        // The Dragon's SDL mapping gives it a clearer name than the system's generic one. A
+        // settings file saved with the old system name keeps working; the Boomerang's own
+        // selection is never touched here.
+        if self.device.as_deref() == Some(DRAGON_LEGACY_DEVICE_NAME) {
+            self.device = Some(DRAGON_DEVICE_NAME.to_string());
+        }
     }
 
     /// Whoever chose a Wii Remote before it was mappable keeps its buttons.
@@ -1352,6 +1365,32 @@ mod tests {
     fn the_factory_mappings_have_no_axis_keys() {
         assert!(Player::default().axis_keys.is_empty());
         assert!(Player::with_gamepad("Controle".into()).axis_keys.is_empty());
+    }
+
+    #[test]
+    fn the_old_dragon_device_name_migrates_to_the_mapping_name() {
+        let mut controls = Controls {
+            players: vec![Player::with_gamepad(DRAGON_LEGACY_DEVICE_NAME.into())],
+        };
+        controls.adopt();
+        assert_eq!(
+            controls.players[0].device.as_deref(),
+            Some(DRAGON_DEVICE_NAME)
+        );
+        // A real Boomerang selection is a different device and must stay where it was.
+        let mut boomerang = Controls {
+            players: vec![Player {
+                device: Some("Real Boomerang 1".into()),
+                device_kind: Device::Boomerang,
+                ..Player::default()
+            }],
+        };
+        boomerang.adopt();
+        assert_eq!(
+            boomerang.players[0].device.as_deref(),
+            Some("Real Boomerang 1")
+        );
+        assert_eq!(boomerang.players[0].device_kind, Device::Boomerang);
     }
 
     #[test]

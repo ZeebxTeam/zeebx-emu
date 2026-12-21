@@ -4,9 +4,32 @@
 //! controller library understands. The names are stored as text precisely so the settings file
 //! does not depend on any library's internal numbering.
 
-use gilrs::{Axis, Button, Gilrs};
+use gilrs::{Axis, Button, Gilrs, GilrsBuilder};
 
-use crate::input::bindings::Source;
+use crate::input::bindings::{DRAGON_DEVICE_NAME, DRAGON_LEGACY_DEVICE_NAME, Source};
+
+/// SDL mapping for the **real Zeebo Dragon** (`1eaa:0135`), measured on Linux in
+/// `/dev/input/event12`.
+///
+/// gilrs's bundled database has no entry for this controller, and its default mapping only
+/// knows `BTN_SOUTH`/`BTN_EAST`... (`0x130+`) and `ABS_RX/ABS_RY` for the right stick. The
+/// Dragon reports its twelve buttons as `BTN_JOYSTICK..BTN_BASE6` (`0x120..0x12b`), with the
+/// right stick on `ABS_Z/ABS_RZ` and the D-pad on `ABS_HAT0X/Y`. Without this line the buttons
+/// and the right stick stay mute.
+///
+/// The capture that fixed the button order (pressed one at a time):
+/// `b0` = button 1 (bottom), `b1` = button 2 (left), `b2` = button 3 (top),
+/// `b3` = button 4 (right), `b4` = ZR, `b6` = ZL, `b9` = HOME,
+/// `b10` = left stick click, `b11` = right stick click.
+/// `b5`, `b7` and `b8` never showed up in a physical test.
+///
+/// The UUID is what `gilrs-core` computes from `bustype=3, vendor=0x1eaa, product=0x0135,
+/// version=0x0110`; validated with a standalone gilrs probe, which reported
+/// `mapping_source = SdlMappings` and the codes above.
+const DRAGON_MAPPING: &str = "03000000aa1e00003501000010010000,Zeebo Dragon (1eaa:0135),\
+a:b0,b:b3,x:b1,y:b2,back:b9,leftshoulder:b6,rightshoulder:b4,leftstick:b10,rightstick:b11,\
+dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,leftx:a0,lefty:a1,rightx:a2,righty:a3,\
+platform:Linux,";
 
 /// From how far an analog axis counts as triggered. Half travel is what separates "the player
 /// pushed it" from "the stick did not return exactly to the center".
@@ -529,6 +552,14 @@ impl Pad<'_> {
         }
     }
 
+    fn mapping(&self) -> String {
+        match self {
+            Pad::Gilrs(pad) => format!("{:?}", pad.mapping_source()),
+            #[cfg(windows)]
+            Pad::Sony(_) => "Hid".to_string(),
+        }
+    }
+
     fn info(&self) -> PadInfo {
         PadInfo {
             name: self.name(),
@@ -539,6 +570,7 @@ impl Pad<'_> {
             },
             vendor: self.vendor(),
             product: self.product(),
+            mapping: self.mapping(),
             battery: self.battery(),
         }
     }
@@ -609,13 +641,17 @@ pub struct PadInfo {
     pub vendor: Option<u16>,
     /// USB product ID, when the backend reports it.
     pub product: Option<u16>,
+    /// Where the button/axis names came from: `SdlMappings`, `Default`, or `Hid` for the pads
+    /// read over HID on Windows. A controller named by the system but showing `Default` has no
+    /// usable mapping for its raw codes.
+    pub mapping: String,
     /// Its battery, when it says.
     pub battery: Battery,
 }
 
 /// Opens `gilrs`, and says in the log what it found — or why it did not open.
 fn open_gilrs() -> Option<Gilrs> {
-    match Gilrs::new() {
+    match GilrsBuilder::new().add_mappings(DRAGON_MAPPING).build() {
         Ok(gilrs) => {
             let list: Vec<String> = gilrs.gamepads().map(|(_, pad)| describe(&pad)).collect();
             crate::logging!(
@@ -919,5 +955,38 @@ mod tests {
         assert!(pads.last_used().is_none());
         assert!(pads.pads().is_empty());
         assert_eq!(pads.last_used_name(), None);
+    }
+
+    /// The real Dragon (`1eaa:0135`) is not in gilrs's SDL database, and its default mapping
+    /// leaves the buttons and right stick mute: this line, measured in `/dev/input/event12`, is
+    /// what makes the physical pad work on Linux. The indices are gilrs-core's
+    /// `find_buttons`/`find_axes` order (`b0..b11` = `BTN_JOYSTICK..BTN_BASE6`; `a0..a3` =
+    /// `ABS_X/Y/Z/RZ`).
+    #[test]
+    fn the_dragon_mapping_covers_buttons_and_both_sticks() {
+        assert!(DRAGON_MAPPING.starts_with("03000000aa1e00003501000010010000,"));
+        assert!(DRAGON_MAPPING.contains(DRAGON_DEVICE_NAME));
+        for token in [
+            "a:b0",             // button 1 (bottom) -> South
+            "x:b1",             // button 2 (left) -> West
+            "y:b2",             // button 3 (top) -> North
+            "b:b3",             // button 4 (right) -> East
+            "leftshoulder:b6",  // ZL -> LeftTrigger
+            "rightshoulder:b4", // ZR -> RightTrigger
+            "back:b9",          // HOME -> Select/Back
+            "leftstick:b10",    // left stick click
+            "rightstick:b11",   // right stick click
+            "leftx:a0",
+            "lefty:a1",
+            "rightx:a2", // ABS_Z, not ABS_RX
+            "righty:a3", // ABS_RZ, not ABS_RY
+            "dpup:h0.1",
+            "dpdown:h0.4",
+            "dpleft:h0.8",
+            "dpright:h0.2",
+        ] {
+            assert!(DRAGON_MAPPING.contains(token), "missing {token}");
+        }
+        assert_eq!(DRAGON_LEGACY_DEVICE_NAME, "My Power Usb Game Pad");
     }
 }

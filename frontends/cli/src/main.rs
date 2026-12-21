@@ -186,12 +186,22 @@ fn main() -> ExitCode {
         Some("controls") => {
             let pads = input::gamepads::Gamepads::new();
             let names = pads.names();
-            match names.is_empty() {
+            let list = pads.pads();
+            match list.is_empty() {
                 true => println!("no controller seen by the system"),
                 false => {
                     println!("controllers seen, in system order:");
-                    for (i, name) in names.iter().enumerate() {
-                        println!("  {i}: {name}");
+                    for (i, (name, info)) in list.iter().enumerate() {
+                        let hex = |id: Option<u16>| {
+                            id.map_or("?".to_string(), |id| format!("{id:04x}"))
+                        };
+                        println!(
+                            "  {i}: {name} [system {:?}, {}:{}, mapping {}]",
+                            info.os_name,
+                            hex(info.vendor),
+                            hex(info.product),
+                            info.mapping
+                        );
                     }
                 }
             }
