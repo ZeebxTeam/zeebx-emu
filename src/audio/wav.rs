@@ -225,7 +225,7 @@ impl Sound {
 
 /// A buffer that a thread fills while the game carries on.
 ///
-/// Synthesizing a long track takes seconds on the Vita. Done on the frame thread,
+/// Synthesizing a long track takes seconds on a handheld. Done on the frame thread,
 /// the picture stops and only comes back when the work is over. Here the game thread
 /// gets the sound right away, with the right size, and the voice waits for the sample
 /// that doesn't exist yet instead of jumping to the middle of the music.
