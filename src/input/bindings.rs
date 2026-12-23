@@ -217,6 +217,15 @@ pub struct Player {
     #[serde(default)]
     #[serde(rename = "calibracao_movimento")]
     pub motion_calibration: MotionCalibration,
+    /// How much the calibrated Boomerang tilt is scaled before it reaches the game, in percent.
+    ///
+    /// `100` is the physically correct scale: a Boomerang lying on the table is `1 g`. A smaller
+    /// value makes large physical tilts produce smaller in-game tilts; a larger one increases
+    /// the in-game range. **It applies to X and Y only**: the games use Z as the gravity
+    /// magnitude, and changing it there would move the calibration out of its accepted range.
+    #[serde(default = "default_motion_gain_percent")]
+    #[serde(rename = "ganho_movimento")]
+    pub motion_gain_percent: u16,
     /// How this player's turbo key works. The key lives in `buttons`, under the name
     /// [`crate::speed::turbo::TURBO_BUTTON`]. See [`crate::speed::turbo`].
     #[serde(default)]
@@ -229,6 +238,10 @@ pub struct Player {
 
 fn default_analog_modifier_percent() -> u8 {
     50
+}
+
+fn default_motion_gain_percent() -> u16 {
+    100
 }
 
 fn default_turbo_button() -> String {
@@ -257,21 +270,34 @@ impl Default for MotionCalibration {
 }
 
 impl MotionCalibration {
-    /// The largest per-axis offset a calibration can correct, in mg. A controller accelerometer
-    /// is off by a few tens of mg; an offset of 1 g is the controller calibrated on its side.
-    const MAX_DEVIATION_MG: i32 = 250;
+    /// The largest per-axis offset a calibration can correct, in mg.
+    ///
+    /// A real sensor is not centered on 0 mg: the Wii Remote, for instance, reads face up as
+    /// `[-390, -320, +700] mg` on its own axes. A calibration on its side would carry a 1 g
+    /// offset; 600 mg still keeps that out of the accepted band while letting a real bias in.
+    const MAX_DEVIATION_MG: i32 = 600;
+
+    /// The face-up check: below this the sensor is lying on its side, above this it is upside
+    /// down. A real face-up reading is near `+1 g`, with some bias.
+    const MIN_FACE_UP_Z: f32 = 0.5;
+    const MAX_FACE_UP_Z: f32 = 1.5;
 
     /// The calibration that takes the average `stopped` — read with the controller motionless
     /// and face up — to `[0, 0, 1]`. `None` when the reading is not that of a face-up controller:
     /// calibrating like that saves a 1 g offset, and every game starts seeing doubled gravity.
+    ///
+    /// The input is already normalized to g by the driver's resolution, so the scale is 1 g and
+    /// only the bias is stored. The old `scale_mg` field stays for saves from before this model.
     pub fn from_rest(stopped: [f32; 3]) -> Option<Self> {
-        let scale = stopped.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
-        let zero = [stopped[0], stopped[1], stopped[2] - scale];
+        let zero = [stopped[0], stopped[1], stopped[2] - 1.0];
         let calibration = Self {
             zero_mg: zero.map(|v| (v * 1000.0).round() as i32),
-            scale_mg: (scale * 1000.0).round() as i32,
+            scale_mg: 1000,
         };
-        (stopped[2] > 0.0 && calibration.is_plausible()).then_some(calibration)
+        (stopped[2] >= Self::MIN_FACE_UP_Z
+            && stopped[2] <= Self::MAX_FACE_UP_Z
+            && calibration.is_plausible())
+        .then_some(calibration)
     }
 
     /// Whether the calibration only corrects what a sensor gets wrong. One saved on its side,
@@ -342,6 +368,7 @@ impl Default for Player {
             axis_keys: BTreeMap::new(),
             analog_modifier_percent: default_analog_modifier_percent(),
             motion_calibration: MotionCalibration::default(),
+            motion_gain_percent: default_motion_gain_percent(),
             turbo: TurboMode::Off,
             turbo_button: default_turbo_button(),
         }
@@ -588,6 +615,23 @@ impl Player {
     /// A button's sources, or nothing if it has none.
     pub fn sources(&self, button: &str) -> &[Source] {
         self.buttons.get(button).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The gain the port's Boomerang tilt is scaled by, as a multiplier.
+    ///
+    /// The stored percent is clamped to the values the interface offers; a hand-edited
+    /// `settings.json` cannot turn a `0` into a dead sensor or a `9999` into a saturation wall.
+    pub fn motion_gain(&self) -> f32 {
+        self.motion_gain_percent.clamp(25, 200) as f32 / 100.0
+    }
+
+    /// Applies the per-port gain to the Boomerang's X and Y axes.
+    ///
+    /// Z stays untouched: the games use it as the gravity magnitude, and scaling it would move
+    /// the game's calibration out of its accepted range.
+    pub fn apply_motion_gain(&self, motion: [f32; 3]) -> [f32; 3] {
+        let gain = self.motion_gain();
+        [motion[0] * gain, motion[1] * gain, motion[2]]
     }
 
     /// Binds `source` to `button`, without repeating what is already there.
@@ -917,6 +961,38 @@ mod tests {
         let calibration = MotionCalibration::from_rest([0.02, -0.05, 1.14]).unwrap();
         let [x, y, z] = calibration.apply([0.02, -0.05, 1.14]);
         assert!(x.abs() < 0.01 && y.abs() < 0.01 && (z - 1.0).abs() < 0.01, "{x} {y} {z}");
+    }
+
+    /// A sensor with a large bias still calibrates: the Wii Remote reads face up as
+    /// `[-390, -320, +700] mg` on its own axes.
+    #[test]
+    fn motion_gain_scales_xy_only() {
+        let mut player = Player::default();
+        assert_eq!(player.motion_gain(), 1.0, "the default is the real scale");
+        player.motion_gain_percent = 50;
+        assert_eq!(player.apply_motion_gain([0.6, -0.4, 1.0]), [0.3, -0.2, 1.0]);
+        player.motion_gain_percent = 200;
+        assert_eq!(player.apply_motion_gain([0.6, -0.4, 1.0]), [1.2, -0.8, 1.0]);
+        // A hand-edited settings.json cannot make the sensor dead or blow past the packet range.
+        player.motion_gain_percent = 0;
+        assert_eq!(player.motion_gain(), 0.25);
+        player.motion_gain_percent = 9999;
+        assert_eq!(player.motion_gain(), 2.0);
+    }
+
+    #[test]
+    fn a_biased_sensor_still_calibrates() {
+        let raw = [-0.39, -0.32, 0.70];
+        let calibration = MotionCalibration::from_rest(raw).unwrap();
+        let [x, y, z] = calibration.apply(raw);
+        assert!(x.abs() < 0.01 && y.abs() < 0.01 && (z - 1.0).abs() < 0.01, "{x} {y} {z}");
+    }
+
+    /// Upside-down is not face-up either: it would store a 2 g offset and every game would start
+    /// seeing doubled gravity in the opposite direction.
+    #[test]
+    fn an_upside_down_calibration_is_not_valid() {
+        assert!(MotionCalibration::from_rest([0.1, 0.2, -1.1]).is_none());
     }
 
     /// Calibrated on its side, the offset would be 1 g: refused, and one saved that way is

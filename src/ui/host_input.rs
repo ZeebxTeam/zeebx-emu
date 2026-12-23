@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::input::bindings::{Device, Controls, Source};
+use crate::input::bindings::{Controls, Device, MotionCalibration, Source};
 use crate::input::gamepads::Gamepads;
 use crate::input::sensors::{SensorState, Sensors};
 use crate::input::wiimote::{WiimoteState, Wiimotes};
@@ -18,6 +18,56 @@ use crate::ui::settings::Shortcuts;
 /// Nintendo's VID, whose controllers have their length along Y. See
 /// [`DesktopInput::port_motion`].
 const VENDOR_NINTENDO: u16 = 0x057e;
+
+/// Sony's VID. A DualShock 4 lying face up on the table measures about
+/// `[0.04, 0.98, 0.19] g` on Linux: its Y is the face normal (Y-up) and its Z is
+/// the in-plane width, while the Boomerang frame is Z-up out of the face. Rotate
+/// the Sony frame into the Boomerang frame, keeping it right-handed:
+/// `[x, -z, y]`.
+const VENDOR_SONY: u16 = 0x054c;
+
+/// A right-handed frame used by a motion sensor, named after the family it comes from.
+///
+/// The Boomerang frame is `X` = length, `Y` = in-plane width, `Z` = out of the button face. Each
+/// family's evdev frame differs, so the conversion is measured, not guessed: see the measured
+/// table in `docs/implementation/20-boomerang-and-wii-remote.md` for the source of each mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionFrame {
+    /// Real receiver / already-Boomerang axes.
+    Boomerang,
+    /// Wii Remote: kernel `Y` is the long axis, `X` the width, `Z` the face normal.
+    WiiRemote,
+    /// Sony DS3/DS4/DualSense: `Y` is the face normal, `Z` the in-plane width.
+    Sony,
+    /// Nintendo Pro Controller: length along `Y`, like the Wii Remote, opposite sign on `X`.
+    Nintendo,
+    /// Not measured yet; pass through until someone measures it.
+    Unknown,
+}
+
+/// One place to turn any device frame into the Boomerang frame.
+///
+/// **Every entry is a signed permutation with determinant `+1`.** Swapping two axes without
+/// negating one mirrors left and right.
+pub fn to_boomerang(frame: MotionFrame, raw: [f32; 3]) -> [f32; 3] {
+    match frame {
+        MotionFrame::Boomerang => raw,
+        MotionFrame::WiiRemote => [raw[1], -raw[0], raw[2]],
+        MotionFrame::Sony => [raw[0], -raw[2], raw[1]],
+        MotionFrame::Nintendo => [-raw[1], raw[0], raw[2]],
+        MotionFrame::Unknown => raw,
+    }
+}
+
+/// Which frame a port's sensor reports in.
+pub fn frame_for_sensor(sensor: &PortSensor) -> MotionFrame {
+    match sensor {
+        PortSensor::Wiimote(_) => MotionFrame::WiiRemote,
+        PortSensor::Controller(s) if s.vendor == VENDOR_SONY => MotionFrame::Sony,
+        PortSensor::Controller(s) if s.vendor == VENDOR_NINTENDO => MotionFrame::Nintendo,
+        _ => MotionFrame::Unknown,
+    }
+}
 
 /// The motion of a port without a sensor: still, face up.
 pub const AT_REST: [f32; 3] = [0.0, 0.0, 1.0];
@@ -278,14 +328,13 @@ impl DesktopInput {
         let Some(raw) = sensor.acceleration() else {
             return AT_REST;
         };
-        let [x, y, z] = controls
-            .player(port)
-            .map_or(raw, |player| player.motion_calibration.apply(raw));
-        match sensor {
-            PortSensor::Wiimote(_) => [y, x, z],
-            PortSensor::Controller(s) if s.vendor == VENDOR_NINTENDO => [-y, x, z],
-            _ => [x, y, z],
-        }
+        // Orientation comes before calibration: the calibration is stored against the
+        // Boomerang frame, not against whatever the controller's driver reports.
+        let raw = to_boomerang(frame_for_sensor(&sensor), raw);
+        let [x, y, z] = controls.player(port).map_or(raw, |player| {
+            player.apply_motion_gain(player.motion_calibration.apply(raw))
+        });
+        [x, y, z]
     }
 
     /// The motion of all ports, in their order.
@@ -295,7 +344,9 @@ impl DesktopInput {
 
     /// The acceleration the port's sensor measures, without calibration.
     pub fn raw_port_motion(&self, controls: &Controls, port: usize) -> Option<[f32; 3]> {
-        self.port_sensor(controls, port).acceleration()
+        let sensor = self.port_sensor(controls, port);
+        let raw = sensor.acceleration()?;
+        Some(to_boomerang(frame_for_sensor(&sensor), raw))
     }
 }
 
@@ -322,4 +373,60 @@ mod tests {
         assert!(key_pressed(&Source::key("Ç"), &pressed));
         assert!(!key_pressed(&Source::key("C"), &pressed));
     }
+    /// A DualShock 4 lying flat face-up has gravity on Y; after the rotation the
+    /// Boomerang frame sees it on Z, as the real receiver does.
+    #[test]
+    fn dualshock4_face_up_uses_the_boomerang_frame() {
+        let raw = [0.036995, 0.982178, 0.189209];
+        let oriented = to_boomerang(MotionFrame::Sony, raw);
+        assert!((oriented[0] - raw[0]).abs() < 1e-6);
+        assert!((oriented[1] + raw[2]).abs() < 1e-6);
+        assert!((oriented[2] - raw[1]).abs() < 1e-6);
+        let calibration = MotionCalibration::from_rest(oriented).expect("face up is accepted");
+        let rest = calibration.apply(oriented);
+        assert!(rest[0].abs() < 1e-3 && rest[1].abs() < 1e-3 && (rest[2] - 1.0).abs() < 1e-3);
+    }
+
+    /// The DualShock 3 shares Sony's frame: face up is on Y, the wheel is on −Z.
+    #[test]
+    fn dualshock3_uses_the_sony_frame() {
+        let raw = [-0.11, 1.02, 0.13];
+        let oriented = to_boomerang(MotionFrame::Sony, raw);
+        let calibration = MotionCalibration::from_rest(oriented).expect("face up is accepted");
+        let rest = calibration.apply(oriented);
+        assert!(rest[0].abs() < 0.05 && rest[1].abs() < 0.05 && (rest[2] - 1.0).abs() < 0.05);
+        // Wheel: gravity moves to Boomerang Y, with a small Z component left over.
+        let wheel = to_boomerang(MotionFrame::Sony, [-0.14, 0.22, -0.96]);
+        assert!(wheel[1] > 0.8 && wheel[2] > 0.0 && wheel[2] < 0.5, "{wheel:?}");
+    }
+
+    /// Every measured frame is a rotation: same length, determinant +1, and never a mirror.
+    #[test]
+    fn the_measured_frames_are_right_handed() {
+        let frames = [
+            (MotionFrame::Boomerang, "Boomerang"),
+            (MotionFrame::WiiRemote, "Wii Remote"),
+            (MotionFrame::Sony, "Sony"),
+            (MotionFrame::Nintendo, "Nintendo"),
+        ];
+        for (frame, name) in frames {
+            let columns = [
+                to_boomerang(frame, [1.0, 0.0, 0.0]),
+                to_boomerang(frame, [0.0, 1.0, 0.0]),
+                to_boomerang(frame, [0.0, 0.0, 1.0]),
+            ];
+            let length = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            for column in columns {
+                assert!((length(column) - 1.0).abs() < 1e-6, "{name} column {column:?}");
+            }
+            let det = columns[0][0] * columns[1][1] * columns[2][2]
+                + columns[0][1] * columns[1][2] * columns[2][0]
+                + columns[0][2] * columns[1][0] * columns[2][1]
+                - columns[0][2] * columns[1][1] * columns[2][0]
+                - columns[0][1] * columns[1][0] * columns[2][2]
+                - columns[0][0] * columns[1][2] * columns[2][1];
+            assert!((det - 1.0).abs() < 1e-6, "{name} determinant {det}");
+        }
+    }
+
 }

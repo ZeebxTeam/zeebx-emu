@@ -2,6 +2,41 @@
 
 use super::*;
 
+/// Encodes the fields of a Boomerang receiver report from acceleration in the Boomerang frame.
+///
+/// The games rotate X and Y by 20° (`0.94` and `0.342`) because the sensor sits crooked inside the
+/// arm; the machine applies the inverse once, here, so the caller feeds the pre-protocol frame
+/// (`[0, 0, 1]` at rest face up). `loose_buttons` uses the receiver's inverted logic, `kind` is
+/// `1` for a connected Boomerang and `0` for disconnected, and `sequence` is the packet counter.
+///
+/// The fields are the `AEEHIDPositionInfo` words after `bRelativeAxes`: 1..=3 acceleration
+/// (centered at `0x80`, 60 units per g), 4 buttons, 5 player/type and 8 counter.
+pub fn boomerang_packet_fields(
+    acceleration: [f32; 3],
+    loose_buttons: u32,
+    player: usize,
+    kind: u32,
+    sequence: u32,
+) -> [u32; input::POSITION_INFO_WORDS] {
+    // 1 g in sensor units. Crash Nitro Kart's calibration only accepts gravity between 162 and
+    // 220, which centers 1 g near 63; Queimada normalizes by the at-rest reading.
+    const SCALE: f32 = 60.0;
+    const COS: f32 = 0.94;
+    const SIN: f32 = 0.342;
+    let [x, y, z] = acceleration;
+    // The inverse of the rotation the game applies: that way it arrives at the acceleration
+    // we deliver.
+    let raw = [COS * x - SIN * y, SIN * x + COS * y, z];
+    let mut fields = [0u32; input::POSITION_INFO_WORDS];
+    for (field, value) in fields[1..4].iter_mut().zip(raw) {
+        *field = (0x80 as f32 + value * SCALE).round().clamp(0.0, 255.0) as u32;
+    }
+    fields[4] = loose_buttons;
+    fields[5] = (kind << 1) | player as u32;
+    fields[8] = sequence;
+    fields
+}
+
 impl<C: CpuBackend> Machine<C> {
     /// `IHID` and `IHIDDevice` — the Zeebo gamepad.
     ///
@@ -437,6 +472,11 @@ impl<C: CpuBackend> Machine<C> {
         }
     }
 
+    /// The acceleration currently stored for a port, in the Boomerang frame.
+    pub fn port_motion(&self, port: usize) -> [f32; 3] {
+        self.motion.get(port).copied().unwrap_or([0.0, 0.0, 1.0])
+    }
+
     /// The Boomerang receiver sends reports nonstop, and each one wakes whoever registered
     /// `RegisterForPositionChange`, even with the same acceleration. Crash Nitro Kart only reads
     /// the position inside that notification: without it, the calibration got one reading and
@@ -513,11 +553,6 @@ impl<C: CpuBackend> Machine<C> {
         if addr == 0 {
             return Ok(());
         }
-        // 1 g in sensor units. Crash Nitro Kart's calibration only accepts gravity between 162 and
-        // 220, which centers 1 g near 63; Queimada normalizes by the at-rest reading.
-        const SCALE: f32 = 60.0;
-        const COS: f32 = 0.94;
-        const SIN: f32 = 0.342;
         // **One new packet per receiver period, not per read.** Queimada reads three times per
         // frame and only processes a player's buttons on a read with no new packet from them: with
         // a packet on every read, no press ever got through. Within the period, a read repeats the
@@ -533,21 +568,14 @@ impl<C: CpuBackend> Machine<C> {
         let boomerangs = self.ports_with(crate::input::bindings::Device::Boomerang);
         let player = usize::from(sequence & 1);
         let port = boomerangs.get(player).copied();
-        let mut fields = [0u32; input::POSITION_INFO_WORDS];
         // **The disconnected player carries the first one's acceleration.** Crash Nitro Kart reads
         // the accelerometer without checking whose packet it is: with the second player coming in
         // at rest on every report, the steering jumped between motion and rest, the kart turned at
         // random and the calibration went through without waiting. Queimada ignores the
         // acceleration of a disconnected player.
-        let [x, y, z] = port
+        let acceleration = port
             .or(boomerangs.first().copied())
             .map_or([0.0, 0.0, 1.0], |p| self.motion[p]);
-        // The inverse of the rotation the game applies: that way it arrives at the acceleration
-        // we deliver.
-        let raw = [COS * x - SIN * y, SIN * x + COS * y, z];
-        for (field, value) in fields[1..4].iter_mut().zip(raw) {
-            *field = (0x80 as f32 + value * SCALE).round().clamp(0.0, 255.0) as u32;
-        }
         let mut loose = 0x7fu32;
         if let Some(port) = port {
             let pad = self.pads[port];
@@ -566,13 +594,11 @@ impl<C: CpuBackend> Machine<C> {
                 }
             }
         }
-        fields[4] = loose;
         let kind = match port {
             Some(_) => 1,
             None => 0,
         };
-        fields[5] = (kind << 1) | player as u32;
-        fields[8] = u32::from(sequence);
+        let fields = boomerang_packet_fields(acceleration, loose, player, kind, u32::from(sequence));
         let bytes: Vec<u8> = fields.iter().flat_map(|w| w.to_le_bytes()).collect();
         self.cpu.write_mem(addr, &bytes)
     }

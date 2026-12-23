@@ -16,6 +16,7 @@ pub mod phone;
 pub mod sensors;
 pub mod touch;
 pub mod wiimote;
+pub mod motion_filter;
 
 /// How many input ports the console has.
 ///
