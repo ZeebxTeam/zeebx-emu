@@ -249,7 +249,7 @@ fn main() -> ExitCode {
                     },
                 };
                 println!(
-                    "port {}: {}, device {:?}, chosen {:?} -> {found}",
+                    "port {}: {}, device {:?}, chosen {:?} -> {found}, gain {}%",
                     port + 1,
                     match player.enabled {
                         true => "on",
@@ -257,6 +257,7 @@ fn main() -> ExitCode {
                     },
                     player.device_kind,
                     chosen.unwrap_or("none"),
+                    player.motion_gain_percent,
                 );
             }
             // With `--read`, it stays a while showing what comes in: it is the only way to tell
