@@ -91,8 +91,25 @@ montar o pacote, para o jogo chegar à aceleração entregue.
 
 O CNK manda segurar o Boomerang deitado, com as duas mãos e a face para o jogador, girando como
 volante. **O comprimento do Boomerang é o X dele; o do Wii Remote é o Y.** O Wii Remote seguro de
-lado (direcional à esquerda) entra no referencial do Boomerang como `[y, x, z]`. O sentido do X foi
-acertado na mão: com o sinal oposto, virar para a direita levava o kart para a esquerda.
+lado (direcional à esquerda) entra no referencial do Boomerang como `[kernel_y, -kernel_x,
+kernel_z]`: o `Y` do kernel é o eixo comprido, o `X` a largura e o `Z` a normal da face. O sinal do
+X é o medido; foi conferido com um Wii Remote real na pegada horizontal de NES (direcional à
+esquerda, pulseira à direita). O helper vive em `src/ui/host_input.rs`
+(`MotionFrame`, `to_boomerang`).
+
+Todo mapeamento medido é rotação, não espelho: o determinante é `+1`, e trocar dois eixos sem
+negativar um espelharia esquerda/direita. DS3/DS4/DualSense da Sony medem a normal da face no `Y` e
+a largura no plano no `Z`; entram no referencial do Boomerang como `[x, -z, y]`. Pads da Nintendo
+medem o comprimento do Pro Controller no `Y`, com o sinal do X oposto ao do Wii Remote
+(`[-y, x, z]`). Famílias não medidas passam direto até alguém medir.
+
+| Origem | 1 g medido | Viés | Eixos do kernel para Boomerang |
+|---|---|---|---|
+| DualShock 4 | `8192` | pequeno | `[x, -z, y]` |
+| DualShock 3 (USB) | `112,3` (resolução do kernel `113`, fuzz 4) | `(-12,3, +2,9, +3,2)` | `[x, -z, y]` |
+| Wii Remote | `95,7` (nominal 100) | `(-34,9, -33,6, -25,9)` | `[kernel_y, -kernel_x, kernel_z]` |
+| Receptor Boomerang real | `45,3` | centrado pelo driver | identidade |
+
 
 ## 5. O Wii Remote
 
@@ -109,11 +126,12 @@ para o primeiro Boomerang, com os botões somados pelo mapeamento típico.
 
 ### Calibração nas configurações
 
-"Calibrar" junta meio segundo de leituras paradas e grava o desvio e a escala em milésimos de g
-(`CalibracaoDeMovimento`), para o repouso de face para cima virar `[0, 0, 1]`. Ela **recusa** leitura
-que não esteja de face para cima e não corrige desvio maior que 0,25 g — e uma gravada fora disso
-é ignorada. Calibrado de lado, o desvio era de 1 g: o CNK via a gravidade dobrada (Z = 249) e nunca
-saía da tela de calibração. Os jogos continuam fazendo a calibração deles por cima desta.
+"Calibrar" junta meio segundo de leituras paradas e grava o **viés** em milésimos de g
+(`CalibracaoDeMovimento`), para o repouso de face para cima virar `[0, 0, 1]`. A resolução do driver
+já entrega o sensor em g, então a calibração trata a intensidade como 1 g e corrige só o desvio. Ela
+**recusa** leitura que não esteja de face para cima (Z < 0,5 g) ou de cabeça para baixo (Z > 1,5 g),
+e aceita viés por eixo até 600 mg: sensores reais passam de 250 mg, e uma calibração tirada de lado
+continuaria recusada. Os jogos continuam fazendo a calibração deles por cima desta.
 
 ### O aviso de calibração
 

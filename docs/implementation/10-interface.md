@@ -107,8 +107,10 @@ toggles fullscreen at any time. The default scaling is fit to window: in a maxim
 integer pixels left a wide border for nothing.
 
 In the controls tab, a port with a Boomerang swaps the controller drawing for the Boomerang
-preview rotating with the Wii Remote, the calibrate button and the option for the in-game
-calibration notice — see [20](20-boomerang-and-wii-remote.md).
+preview rotating with the Wii Remote, the calibrate button, the motion gain slider and the option
+for the in-game calibration notice — see [20](20-boomerang-and-wii-remote.md). The gain applies to
+X and Y only, in percent; 100% is the physically correct scale, and Z stays untouched because the
+games read it as the gravity magnitude.
 
 ## Languages
 

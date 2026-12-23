@@ -91,8 +91,26 @@ inverse rotation when building the packet, so the game arrives at the accelerati
 
 CNK says to hold the Boomerang lying flat, with both hands and the face toward the player, turning
 it like a steering wheel. **The Boomerang's length is its X; the Wii Remote's is its Y.** The Wii
-Remote held sideways (d-pad on the left) enters the Boomerang's frame of reference as `[y, x, z]`.
-The direction of X was set by hand: with the opposite sign, turning right sent the kart left.
+Remote held sideways (d-pad on the left) enters the Boomerang's frame of reference as
+`[kernel_y, -kernel_x, kernel_z]`: its kernel `Y` is the long axis, `X` the width and `Z` the face
+normal. The sign of X is the measured one; it has been checked against a real Wii Remote in the
+horizontal NES-pad hold (D-pad left, strap right). The helper lives in
+`src/ui/host_input.rs` (`MotionFrame`, `to_boomerang`).
+
+Every measured mapping is a rotation, not a mirror: the determinant is `+1`, and swapping two axes
+without negating one would mirror left/right. Sony DS3/DS4/DualSense report the face normal on `Y`
+and the in-plane width on `Z`; they enter the Boomerang frame as `[x, -z, y]`. Nintendo pads report
+the Pro Controller's length on `Y`, with the X sign opposite to the Wii Remote's (`[-y, x, z]`).
+Unmeasured families pass through until someone measures them.
+
+| Source | Measured 1 g | Bias | Kernel axes to Boomerang |
+|---|---|---|---|
+| DualShock 4 | `8192` | small | `[x, -z, y]` |
+| DualShock 3 (USB) | `112.3` (kernel resolution `113`, fuzz 4) | `(-12.3, +2.9, +3.2)` | `[x, -z, y]` |
+| Wii Remote | `95.7` (nominal 100) | `(-34.9, -33.6, -25.9)` | `[kernel_y, -kernel_x, kernel_z]` |
+| Real Boomerang | `45.3` | centered by the driver | identity |
+
+
 
 ## 5. The Wii Remote
 
@@ -109,12 +127,12 @@ Boomerang, with the buttons added through the typical mapping.
 
 ### Calibration in the settings
 
-"Calibrate" gathers half a second of still readings and stores the offset and the scale in
-thousandths of g (`MotionCalibration`), so that rest face up becomes `[0, 0, 1]`. It **refuses** a
-reading that is not face up and does not correct an offset larger than 0.25 g — and a stored one
-outside that is ignored. Calibrated sideways, the offset was 1 g: CNK saw doubled gravity (Z = 249)
-and never left the calibration screen. The games still run their own calibration on top of this
-one.
+"Calibrate" gathers half a second of still readings and stores the **bias** in thousandths of g
+(`MotionCalibration`), so that rest face up becomes `[0, 0, 1]`. The driver's resolution already
+delivers the sensor in g, so the calibration treats the magnitude as 1 g and only corrects the
+offset. It **refuses** a reading that is not face up (Z < 0.5 g) or upside down (Z > 1.5 g), and
+accepts a per-axis bias up to 600 mg: real sensors carry more than 250 mg, and a calibration taken
+on its side would still be refused. The games still run their own calibration on top of this one.
 
 ### The calibration notice
 
