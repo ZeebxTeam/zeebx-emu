@@ -39,6 +39,10 @@ mod gl;
 mod guest_dib;
 mod helper;
 mod hid;
+
+/// The Boomerang receiver's raw report fields, re-exported for the Libretro sensor adapter's
+/// packet-byte tests and diagnostics.
+pub use hid::boomerang_packet_fields;
 mod image;
 mod media;
 

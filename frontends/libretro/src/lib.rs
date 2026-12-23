@@ -17,7 +17,7 @@ use glow::HasContext;
 use zeebx::audio::Mixer;
 use zeebx::config::ZWheel;
 use zeebx::input::Pad;
-use zeebx::input::bindings::Device;
+use zeebx::input::bindings::{Controls, Device};
 use zeebx::session::{Session, StartError, Step};
 use zeebx::storage::StoragePaths;
 use zeebx::speed::{SkipCounter, Frameskip, FpsLimit, Pace};
@@ -50,6 +50,201 @@ const ID_JOYPAD_MASK: u32 = 256;
 /// Receives the frontend's keys. This is how the Z-Wheel navigates: it asks for `AVK_0` and
 /// `AVK_CLR`, which do not exist on the RetroPad.
 const ENV_SET_KEYBOARD_CALLBACK: u32 = 12;
+
+/// Asks the frontend for its sensor interface (`25 | RETRO_ENVIRONMENT_EXPERIMENTAL`).
+const ENV_GET_SENSOR_INTERFACE: u32 = 25 | 0x0001_0000;
+
+/// `enum retro_sensor_action` values used by the Boomerang.
+const RETRO_SENSOR_ACCELEROMETER_ENABLE: u32 = 0;
+const RETRO_SENSOR_ACCELEROMETER_DISABLE: u32 = 1;
+
+/// `RETRO_SENSOR_ID` values for the accelerometer axes.
+const RETRO_SENSOR_ACCELEROMETER_X: u32 = 0;
+const RETRO_SENSOR_ACCELEROMETER_Y: u32 = 1;
+const RETRO_SENSOR_ACCELEROMETER_Z: u32 = 2;
+
+/// The accelerometer rate the emulated receiver expects: 100 reports per second.
+const SENSOR_RATE_HZ: u32 = 100;
+
+/// The Boomerang frame with no sensor reading: still, face up.
+const MOTION_AT_REST: [f32; 3] = [0.0, 0.0, 1.0];
+
+type SetSensorStateFn = unsafe extern "C" fn(u32, u32, u32) -> bool;
+type GetSensorInputFn = unsafe extern "C" fn(u32, u32) -> f32;
+
+/// `struct retro_sensor_interface`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RetroSensorInterface {
+    set_sensor_state: Option<SetSensorStateFn>,
+    get_sensor_input: Option<GetSensorInputFn>,
+}
+
+/// The per-port motion adapter between the Libretro sensor API and the machine.
+///
+/// The frontend reports acceleration in g, including gravity, with the rest reading `[0, 0, 1]` —
+/// already the Boomerang's canonical frame, so the adapter does **not** apply the desktop's
+/// per-vendor orientation table nor the 20° protocol rotation. `Machine::boomerang_packet` applies
+/// the inverse 20° rotation once; feeding a pre-rotated vector here would rotate it twice.
+///
+/// Calibration and gain come from `<save-dir>/zeebx/input.json` in the desktop `Controls` schema.
+/// During a frame the adapter applies calibration and gain after keeping the last valid sample.
+#[derive(Clone)]
+struct MotionInput {
+    interface: Option<RetroSensorInterface>,
+    enabled: [bool; zeebx::input::PORTS],
+    last_valid: [Option<[f32; 3]>; zeebx::input::PORTS],
+    controls: Controls,
+}
+
+impl Default for MotionInput {
+    fn default() -> Self {
+        Self {
+            interface: None,
+            enabled: [false; zeebx::input::PORTS],
+            last_valid: [None; zeebx::input::PORTS],
+            controls: Controls::default(),
+        }
+    }
+}
+
+fn plausible_acceleration(acceleration: [f32; 3]) -> bool {
+    if !acceleration.iter().all(|value| value.is_finite()) {
+        return false;
+    }
+    let magnitude = (acceleration[0] * acceleration[0]
+        + acceleration[1] * acceleration[1]
+        + acceleration[2] * acceleration[2])
+        .sqrt();
+    (0.05..=8.0).contains(&magnitude)
+}
+
+impl MotionInput {
+    fn new(interface: Option<RetroSensorInterface>, controls: Controls) -> Self {
+        Self {
+            interface,
+            controls,
+            ..Self::default()
+        }
+    }
+
+    /// Negotiates `RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE`.
+    fn negotiate() -> Option<RetroSensorInterface> {
+        let mut interface = RetroSensorInterface::default();
+        let target = &mut interface as *mut RetroSensorInterface as *mut c_void;
+        if !unsafe { environ(ENV_GET_SENSOR_INTERFACE, target) } {
+            return None;
+        }
+        if interface.set_sensor_state.is_none() || interface.get_sensor_input.is_none() {
+            return None;
+        }
+        Some(interface)
+    }
+
+    /// Enables the accelerometer on `port` at 100 Hz, or explains why it is unavailable.
+    fn enable(&mut self, port: usize) {
+        if self.enabled[port] {
+            return;
+        }
+        let Some(interface) = self.interface else {
+            warning(&format!(
+                "Zeebx: port {} is a Boomerang but the frontend offers no sensor interface; motion is unavailable and the controller stays at rest",
+                port + 1
+            ));
+            return;
+        };
+        let Some(set_state) = interface.set_sensor_state else {
+            warning(&format!(
+                "Zeebx: the frontend sensor interface has no set_sensor_state on port {}; motion is unavailable",
+                port + 1
+            ));
+            return;
+        };
+        let accepted = unsafe {
+            set_state(
+                port as u32,
+                RETRO_SENSOR_ACCELEROMETER_ENABLE,
+                SENSOR_RATE_HZ,
+            )
+        };
+        if accepted {
+            self.enabled[port] = true;
+            log(&format!(
+                "Zeebx: port {} Boomerang: accelerometer enabled at {SENSOR_RATE_HZ} Hz",
+                port + 1
+            ));
+        } else {
+            warning(&format!(
+                "Zeebx: the frontend refused to enable the accelerometer on port {} at {SENSOR_RATE_HZ} Hz; motion is unavailable and the controller stays at rest",
+                port + 1
+            ));
+        }
+    }
+
+    /// Disables the accelerometer on `port` if it was enabled.
+    fn disable(&mut self, port: usize) {
+        if !self.enabled[port] {
+            return;
+        }
+        if let Some(interface) = self.interface
+            && let Some(set_state) = interface.set_sensor_state
+        {
+            unsafe {
+                set_state(
+                    port as u32,
+                    RETRO_SENSOR_ACCELEROMETER_DISABLE,
+                    SENSOR_RATE_HZ,
+                );
+            }
+        }
+        self.enabled[port] = false;
+        self.last_valid[port] = None;
+    }
+
+    fn disable_all(&mut self) {
+        for port in 0..zeebx::input::PORTS {
+            self.disable(port);
+        }
+    }
+
+    /// Matches the enabled sensors to the devices the ports currently expose.
+    fn sync_ports(&mut self, ports: &[Option<Device>; zeebx::input::PORTS]) {
+        for port in 0..zeebx::input::PORTS {
+            if ports[port] == Some(Device::Boomerang) {
+                self.enable(port);
+            } else {
+                self.disable(port);
+            }
+        }
+    }
+
+    /// Reads one port's acceleration for this frame, keeping the last valid sample on gaps.
+    fn read(&mut self, port: usize) -> [f32; 3] {
+        if self.enabled[port]
+            && let Some(interface) = self.interface
+            && let Some(get_input) = interface.get_sensor_input
+        {
+            let raw = unsafe {
+                [
+                    get_input(port as u32, RETRO_SENSOR_ACCELEROMETER_X),
+                    get_input(port as u32, RETRO_SENSOR_ACCELEROMETER_Y),
+                    get_input(port as u32, RETRO_SENSOR_ACCELEROMETER_Z),
+                ]
+            };
+            if plausible_acceleration(raw) {
+                self.last_valid[port] = Some(raw);
+            }
+        }
+        let raw = self.last_valid[port].unwrap_or(MOTION_AT_REST);
+        let calibrated = self
+            .controls
+            .player(port)
+            .map_or(raw, |player| player.motion_calibration.apply(raw));
+        self.controls
+            .player(port)
+            .map_or(calibrated, |player| player.apply_motion_gain(calibrated))
+    }
+}
 
 /// The ABI's key codes (`enum retro_key`), which follow SDL 1.2's.
 const RETROK_BACKSPACE: u32 = 8;
@@ -770,6 +965,8 @@ struct Core {
     /// Without this the core would repeat the same line on every frame after the stop, and a log
     /// that grows forever hides precisely the instant the game stopped.
     stopped: bool,
+    /// The frontend's sensor interface, per-port enable state and calibration for Boomerang ports.
+    motion: MotionInput,
 }
 
 fn frontend() -> &'static Mutex<Frontend> {
@@ -2371,15 +2568,18 @@ pub extern "C" fn retro_init() {}
 fn clear_frontend_state() {
     // Takes the Rust state out first, but only calls the frontend after releasing the mutex: the
     // frontend's callbacks may reenter the core.
-    let had_audio = if let Ok(mut guard) = core().lock() {
-        let had = guard
-            .as_ref()
-            .is_some_and(|CoreState(c)| c.frameskip_callback_requested);
+    let (had_audio, motion) = if let Ok(mut guard) = core().lock() {
+        let (had, motion) = guard.as_ref().map_or((false, None), |CoreState(c)| {
+            (c.frameskip_callback_requested, Some(c.motion.clone()))
+        });
         *guard = None;
-        had
+        (had, motion)
     } else {
-        false
+        (false, None)
     };
+    if let Some(mut motion) = motion {
+        motion.disable_all();
+    }
     if had_audio {
         remove_audio_callback();
     }
@@ -2532,6 +2732,25 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
             create.bitmasks = bitmasks;
             create.accepts_dupe = accepts_dupe;
             create.last_clock_ms = create.session.clock_ms();
+            // The frontend's sensor interface is negotiated before the content runs, so the first
+            // frame already has motion if a port is a Boomerang. The calibration file uses the
+            // desktop's `Controls` schema under the profile root.
+            let sensor_interface = MotionInput::negotiate();
+            if sensor_interface.is_none() {
+                log("Zeebx: the frontend offers no sensor interface; Boomerang motion will stay at rest");
+            }
+            let input_path = create.storage.root.join("input.json");
+            let controls = zeebx::session::read_controls_file(&input_path);
+            if !input_path.exists()
+                && let Err(error) = zeebx::session::write_controls_file(&input_path, &controls)
+            {
+                warning(&format!(
+                    "Zeebx: could not write default input calibration to {}: {error}",
+                    input_path.display()
+                ));
+            }
+            create.motion = MotionInput::new(sensor_interface, controls);
+            create.motion.sync_ports(&create.ports);
             if let Ok(mut guard) = core().lock() {
                 *guard = Some(CoreState(create));
             }
@@ -2711,6 +2930,7 @@ unsafe fn load(
         prev_pad: [Pad::default(); zeebx::input::PORTS],
         frames_after_stop: 0,
         stopped: false,
+        motion: MotionInput::default(),
     };
     // The options apply from the first frame. It is the **same** function as the hot path on
     // purpose: two copies of the application diverge over time, and the one that runs less is the
@@ -3000,6 +3220,16 @@ pub extern "C" fn retro_run() {
             }
             state.prev_pad[port] = pad;
         }
+        // The frontend's accelerometer feeds each Boomerang every frame, before the guest runs.
+        // The adapter keeps the last valid sample when the frontend has no new reading and
+        // applies the per-port calibration from `input.json`. The machine applies the 20°
+        // protocol rotation once, so this is the pre-protocol Boomerang frame.
+        for port in 0..zeebx::input::PORTS {
+            if state.ports[port] == Some(Device::Boomerang) {
+                let motion = state.motion.read(port);
+                state.session.set_port_motion(port, motion);
+            }
+        }
         // **The intermediate screens of an `Update` inside a callback go through as in the
         // window.** The machine keeps one screen per `IDISPLAY_Update` the guest calls inside the
         // callback (the Z-Wheel transition slides the screen in a synchronous loop, some two
@@ -3275,9 +3505,15 @@ pub extern "C" fn retro_reset() {
     let system = dir(ENV_GET_SYSTEM_DIRECTORY);
     let storage = StoragePaths::for_frontend(&save_dir, system.as_deref());
     let text = path.to_string_lossy().into_owned();
+    let motion = old.motion.clone();
     // SAFETY: the same setup as loading, on the `retro_run` thread.
     match unsafe { load(&text, &storage, ports, path.clone()) } {
-        Ok(create) => *guard = Some(CoreState(create)),
+        Ok(mut create) => {
+            // The sensor interface and enabled accelerometer ports survive the reset; no need to
+            // ask the frontend to enable them again.
+            create.motion = motion;
+            *guard = Some(CoreState(create));
+        }
         Err(error) => log(&format!("Zeebx: reset failed: {error}")),
     }
 }
@@ -3297,6 +3533,10 @@ pub extern "C" fn retro_set_controller_port_device(port: u32, device: u32) {
     }
     state.ports[port_index] = device_for_retro_device(device);
     state.session.set_ports(state.ports);
+    state.motion.sync_ports(&state.ports);
+    if state.ports[port_index] != Some(Device::Boomerang) {
+        state.session.set_port_motion(port_index, MOTION_AT_REST);
+    }
 }
 
 /// The last saved state, so `retro_serialize` delivers what `_size` measured.
@@ -3742,7 +3982,7 @@ mod tests {
     }
     use std::ffi::CString;
     use std::sync::OnceLock;
-    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
     /// How many frames the frontend's video received.
     static FRAMES: AtomicU32 = AtomicU32::new(0);
@@ -3756,6 +3996,30 @@ mod tests {
     static SIGNATURES: std::sync::Mutex<Vec<u64>> = std::sync::Mutex::new(Vec::new());
     /// The last line pitch announced to the video callback.
     static VIDEO_PITCH: AtomicU32 = AtomicU32::new(0);
+    /// Whether the fake frontend offers `GET_SENSOR_INTERFACE`. Off by default, as on a frontend
+    /// without sensors.
+    static SENSOR_OFFERED: AtomicBool = AtomicBool::new(false);
+    /// Whether the fake frontend refuses to enable the accelerometer.
+    static SENSOR_REFUSE: AtomicBool = AtomicBool::new(false);
+    /// Every `(port, action, rate)` the core sent to `set_sensor_state`.
+    static SENSOR_CALLS: Mutex<Vec<(u32, u32, u32)>> = Mutex::new(Vec::new());
+    /// The acceleration the fake frontend reports on `get_sensor_input`.
+    static SENSOR_VALUES: Mutex<[f32; 3]> = Mutex::new([0.0, 0.0, 1.0]);
+
+    unsafe extern "C" fn sensor_set_state(port: u32, action: u32, rate: u32) -> bool {
+        if let Ok(mut calls) = SENSOR_CALLS.lock() {
+            calls.push((port, action, rate));
+        }
+        action != RETRO_SENSOR_ACCELEROMETER_ENABLE || !SENSOR_REFUSE.load(Ordering::Relaxed)
+    }
+
+    unsafe extern "C" fn sensor_get_input(_port: u32, id: u32) -> f32 {
+        SENSOR_VALUES
+            .lock()
+            .ok()
+            .and_then(|values| values.get(id as usize).copied())
+            .unwrap_or(0.0)
+    }
 
     /// The minimal environment the core needs, answering like a real frontend.
     ///
@@ -3804,6 +4068,20 @@ mod tests {
                 !data.is_null() && unsafe { *(data as *const u32) } == PIXEL_FORMAT_RGB565
             }
             ENV_SET_VARIABLES | ENV_SET_CORE_OPTIONS_V2 | ENV_SET_INPUT_DESCRIPTORS | ENV_SET_CONTROLLER_INFO => {
+                true
+            }
+            ENV_GET_SENSOR_INTERFACE => {
+                if !SENSOR_OFFERED.load(Ordering::Relaxed) || data.is_null() {
+                    return false;
+                }
+                // SAFETY: the core passes a pointer to its `retro_sensor_interface` for the
+                // frontend to fill in.
+                unsafe {
+                    *(data as *mut RetroSensorInterface) = RetroSensorInterface {
+                        set_sensor_state: Some(sensor_set_state),
+                        get_sensor_input: Some(sensor_get_input),
+                    };
+                }
                 true
             }
             ENV_GET_CORE_OPTIONS_VERSION => {
@@ -4563,6 +4841,291 @@ mod tests {
             );
 
             retro_unload_game();
+            retro_deinit();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Serializes the tests that use the shared fake sensor callbacks.
+    static MOTION_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fake_sensor_interface() -> RetroSensorInterface {
+        RetroSensorInterface {
+            set_sensor_state: Some(sensor_set_state),
+            get_sensor_input: Some(sensor_get_input),
+        }
+    }
+
+    fn reset_fake_sensor() {
+        SENSOR_OFFERED.store(false, Ordering::Relaxed);
+        SENSOR_REFUSE.store(false, Ordering::Relaxed);
+        if let Ok(mut calls) = SENSOR_CALLS.lock() {
+            calls.clear();
+        }
+        if let Ok(mut values) = SENSOR_VALUES.lock() {
+            *values = [0.0, 0.0, 1.0];
+        }
+    }
+
+    fn set_fake_acceleration(acceleration: [f32; 3]) {
+        if let Ok(mut values) = SENSOR_VALUES.lock() {
+            *values = acceleration;
+        }
+    }
+
+    fn close(a: [f32; 3], b: [f32; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-4)
+    }
+
+    /// The libretro sensor interface matches `retro_sensor_interface`: two function pointers.
+    #[test]
+    fn the_sensor_interface_struct_matches_libretro_h() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(offset_of!(RetroSensorInterface, set_sensor_state), 0);
+        assert_eq!(offset_of!(RetroSensorInterface, get_sensor_input), size_of::<usize>());
+        assert_eq!(size_of::<RetroSensorInterface>(), size_of::<usize>() * 2);
+    }
+
+    /// Enabling a Boomerang port asks for the accelerometer at 100 Hz; disabling it and unloading
+    /// send the disable action for the same port.
+    #[test]
+    fn the_sensor_is_enabled_at_100_hz_and_disabled_on_unload() {
+        let _guard = MOTION_TEST_LOCK.lock().unwrap();
+        reset_fake_sensor();
+        let mut motion =
+            MotionInput::new(Some(fake_sensor_interface()), Controls::default());
+        let ports = [Some(Device::Boomerang), None];
+        motion.sync_ports(&ports);
+        assert!(motion.enabled[0]);
+        assert_eq!(
+            *SENSOR_CALLS.lock().unwrap(),
+            vec![(0, RETRO_SENSOR_ACCELEROMETER_ENABLE, SENSOR_RATE_HZ)]
+        );
+        // Syncing again does not enable a second time.
+        motion.sync_ports(&ports);
+        assert_eq!(SENSOR_CALLS.lock().unwrap().len(), 1);
+
+        motion.disable_all();
+        assert!(!motion.enabled[0]);
+        assert_eq!(
+            *SENSOR_CALLS.lock().unwrap(),
+            vec![
+                (0, RETRO_SENSOR_ACCELEROMETER_ENABLE, SENSOR_RATE_HZ),
+                (0, RETRO_SENSOR_ACCELEROMETER_DISABLE, SENSOR_RATE_HZ),
+            ]
+        );
+        // Leaving the Boomerang device disables the sensor too.
+        reset_fake_sensor();
+        let mut motion =
+            MotionInput::new(Some(fake_sensor_interface()), Controls::default());
+        motion.sync_ports(&ports);
+        motion.sync_ports(&[Some(Device::Controller), None]);
+        assert!(!motion.enabled[0]);
+        assert_eq!(
+            SENSOR_CALLS.lock().unwrap().last(),
+            Some(&(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, SENSOR_RATE_HZ))
+        );
+    }
+
+    /// No interface or a frontend that refuses the enable leaves the Boomerang at rest.
+    #[test]
+    fn a_missing_or_refused_sensor_stays_at_rest() {
+        let _guard = MOTION_TEST_LOCK.lock().unwrap();
+        reset_fake_sensor();
+        let mut unavailable = MotionInput::new(None, Controls::default());
+        unavailable.enable(0);
+        assert!(!unavailable.enabled[0]);
+        set_fake_acceleration([0.7, 0.0, 0.7]);
+        assert_eq!(unavailable.read(0), MOTION_AT_REST);
+
+        SENSOR_REFUSE.store(true, Ordering::Relaxed);
+        let mut refused =
+            MotionInput::new(Some(fake_sensor_interface()), Controls::default());
+        refused.enable(0);
+        assert!(!refused.enabled[0]);
+        assert_eq!(refused.read(0), MOTION_AT_REST);
+        assert_eq!(
+            SENSOR_CALLS.lock().unwrap().as_slice(),
+            &[(0, RETRO_SENSOR_ACCELEROMETER_ENABLE, SENSOR_RATE_HZ)]
+        );
+    }
+
+    /// Per-frame readings reach the port, and a zero/NaN gap keeps the last valid sample.
+    #[test]
+    fn a_known_tilt_reaches_the_port_and_gaps_keep_the_last_value() {
+        let _guard = MOTION_TEST_LOCK.lock().unwrap();
+        reset_fake_sensor();
+        let mut motion =
+            MotionInput::new(Some(fake_sensor_interface()), Controls::default());
+        motion.enable(0);
+
+        set_fake_acceleration([0.6, 0.2, 0.774_596_7]);
+        let tilt = [0.6, 0.2, 0.774_596_7];
+        assert!(close(motion.read(0), tilt));
+
+        for gap in [[0.0, 0.0, 0.0], [f32::NAN, 0.0, 1.0], [0.0, 0.0, 0.0]] {
+            set_fake_acceleration(gap);
+            assert!(
+                close(motion.read(0), tilt),
+                "the last valid sample must survive a gap"
+            );
+        }
+
+        set_fake_acceleration([0.0, 0.6, 0.8]);
+        assert!(close(motion.read(0), [0.0, 0.6, 0.8]));
+    }
+
+    /// The per-port calibration in `<save-dir>/zeebx/input.json` (desktop `Controls` schema)
+    /// normalizes a biased rest reading to `[0, 0, 1]`.
+    #[test]
+    fn input_json_calibration_normalizes_rest_to_one_g() {
+        use zeebx::input::bindings::MotionCalibration;
+
+        let _guard = MOTION_TEST_LOCK.lock().unwrap();
+        reset_fake_sensor();
+        let dir = std::env::temp_dir().join(format!("zeebx-input-json-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("zeebx").join("input.json");
+        let mut controls = Controls::default();
+        let calibration = MotionCalibration::from_rest([0.02, -0.05, 1.14]).unwrap();
+        controls.player_mut(0).motion_calibration = calibration;
+        zeebx::session::write_controls_file(&path, &controls).unwrap();
+        let loaded = zeebx::session::read_controls_file(&path);
+        assert_eq!(loaded.player(0).unwrap().motion_calibration, calibration);
+
+        let mut motion = MotionInput::new(Some(fake_sensor_interface()), loaded);
+        motion.enable(0);
+        set_fake_acceleration([0.02, -0.05, 1.14]);
+        let rest = motion.read(0);
+        assert!(
+            rest[0].abs() < 1e-3 && rest[1].abs() < 1e-3 && (rest[2] - 1.0).abs() < 1e-3,
+            "rest = {rest:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A known tilt fed through the adapter becomes the Boomerang packet bytes with the 20°
+    /// inverse protocol rotation applied once — never twice.
+    #[test]
+    fn boomerang_packet_bytes_apply_the_rotation_once() {
+        let _guard = MOTION_TEST_LOCK.lock().unwrap();
+        reset_fake_sensor();
+        let mut motion =
+            MotionInput::new(Some(fake_sensor_interface()), Controls::default());
+        motion.enable(0);
+        let tilt = [0.6, 0.2, 0.774_596_7];
+        set_fake_acceleration(tilt);
+        let fed = motion.read(0);
+        assert!(
+            close(fed, tilt),
+            "the adapter feeds the canonical Boomerang frame unchanged: {fed:?}"
+        );
+
+        let fields = zeebx::machine::boomerang_packet_fields(fed, 0x7f, 0, 1, 7);
+        let encode = |value: f32| (0x80 as f32 + value * 60.0).round().clamp(0.0, 255.0) as u32;
+        let cos = 0.94f32;
+        let sin = 0.342f32;
+        let raw_x = cos * tilt[0] - sin * tilt[1];
+        let raw_y = sin * tilt[0] + cos * tilt[1];
+        let expected = [encode(raw_x), encode(raw_y), encode(tilt[2])];
+        assert_eq!(&fields[1..4], &expected);
+        assert_eq!(fields[4], 0x7f);
+        assert_eq!(fields[5], 2, "player 0, connected type 1");
+        assert_eq!(fields[8], 7);
+
+        // The bytes the guest reads are little-endian words.
+        let bytes: Vec<u8> = fields.iter().flat_map(|word| word.to_le_bytes()).collect();
+        assert_eq!(&bytes[4..8], &expected[0].to_le_bytes());
+
+        // Rotating a second time would change the bytes: the adapter must not do it.
+        let double_x = cos * raw_x - sin * raw_y;
+        let double_y = sin * raw_x + cos * raw_y;
+        assert_ne!(encode(double_x), expected[0]);
+        assert_ne!(encode(double_y), expected[1]);
+    }
+
+    /// The whole ABI path with the fake frontend and real content: a Boomerang port enables the
+    /// frontend accelerometer, each frame feeds the sensor reading into the session, and unload
+    /// disables it. Skipped without `ZEEBX_CORE_ROM`.
+    #[test]
+    fn the_core_feeds_boomerang_motion_from_the_frontend_sensor() {
+        let Ok(rom_path) = zeebx::config::env_var("ZEEBX_CORE_ROM") else {
+            eprintln!("no ZEEBX_CORE_ROM: nothing to run the sensor test with");
+            return;
+        };
+        let _guard = MOTION_TEST_LOCK.lock().unwrap();
+        reset_fake_sensor();
+        SENSOR_OFFERED.store(true, Ordering::Relaxed);
+        set_fake_acceleration([0.6, 0.2, 0.774_596_7]);
+        let dir = std::env::temp_dir().join(format!("zeebx-sensor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let _ = DIR.set(CString::new(dir.to_string_lossy().to_string()).unwrap());
+        if let Ok(outside) = zeebx::config::env_var("ZEEBX_CORE_SYSTEM") {
+            let _ = SYSTEM.set(CString::new(outside).unwrap());
+        }
+        let path_c = CString::new(rom_path.clone()).unwrap();
+        let info = RetroGameInfo {
+            path: path_c.as_ptr(),
+            data: std::ptr::null(),
+            size: 0,
+            meta: std::ptr::null(),
+        };
+        unsafe {
+            retro_set_environment(Some(environment));
+            retro_set_video_refresh(Some(video));
+            retro_set_audio_sample_batch(Some(audio));
+            retro_set_input_poll(Some(no_poll));
+            retro_set_input_state(Some(entry));
+            retro_init();
+            retro_set_controller_port_device(0, DEVICE_JOYPAD);
+            assert!(retro_load_game(&info), "the core refused {rom_path}");
+            if let Ok(mut calls) = SENSOR_CALLS.lock() {
+                calls.clear();
+            }
+            retro_set_controller_port_device(0, DEVICE_BOOMERANG);
+            assert!(
+                SENSOR_CALLS
+                    .lock()
+                    .unwrap()
+                    .contains(&(0, RETRO_SENSOR_ACCELEROMETER_ENABLE, SENSOR_RATE_HZ)),
+                "the core did not enable the sensor at 100 Hz: {:?}",
+                SENSOR_CALLS.lock().unwrap()
+            );
+            let tilt = [0.6, 0.2, 0.774_596_7];
+            for _ in 0..3 {
+                retro_run();
+            }
+            let fed = {
+                let guard = core().lock().unwrap();
+                let Some(CoreState(state)) = guard.as_ref() else {
+                    panic!("the session disappeared");
+                };
+                state.session.port_motion(0)
+            };
+            assert!(
+                close(fed, tilt),
+                "the sensor reading did not reach Session::set_port_motion: {fed:?}"
+            );
+            // A zero gap keeps the last valid sample.
+            set_fake_acceleration([0.0, 0.0, 0.0]);
+            retro_run();
+            let held = {
+                let guard = core().lock().unwrap();
+                let Some(CoreState(state)) = guard.as_ref() else {
+                    panic!("the session disappeared");
+                };
+                state.session.port_motion(0)
+            };
+            assert!(close(held, tilt), "a zero gap replaced the last value: {held:?}");
+            retro_unload_game();
+            assert!(
+                SENSOR_CALLS
+                    .lock()
+                    .unwrap()
+                    .contains(&(0, RETRO_SENSOR_ACCELEROMETER_DISABLE, SENSOR_RATE_HZ)),
+                "unload did not disable the accelerometer"
+            );
             retro_deinit();
         }
         let _ = std::fs::remove_dir_all(&dir);
