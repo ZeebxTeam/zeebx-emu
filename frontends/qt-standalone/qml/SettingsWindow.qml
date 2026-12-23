@@ -725,6 +725,22 @@ ApplicationWindow {
                                 keyId: "movimento.aviso_de_calibracao"
                                 label: "calibration.toast.setting"
                             }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: window.dependsOn([controlsTab.tick], controls.isOn && controls.deviceKind === 2)
+
+                                Slider {
+                                    Layout.preferredWidth: 220
+                                    from: 25
+                                    to: 200
+                                    stepSize: 25
+                                    value: window.dependsOn([controlsTab.tick], cfg.motionGainPercent())
+                                    onMoved: cfg.setMotionGainPercent(Math.round(value))
+                                }
+                                Label {
+                                    text: window.tr("controls.boomerang.gain").replace("{n}", Math.round(cfg.motionGainPercent()))
+                                }
+                            }
                             Item {
                                 Layout.alignment: Qt.AlignHCenter
                                 Layout.preferredWidth: 360

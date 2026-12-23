@@ -53,6 +53,7 @@
   "controls.axis.none": "None",
   "controls.boomerang.calibrate": "Calibrate",
   "controls.boomerang.calibrate_hint": "To calibrate, leave the controller still on a flat surface, buttons up, and click Calibrate. Games still run their own calibration on top of this one.",
+  "controls.boomerang.gain": "Boomerang gain: {n}%",
   "controls.boomerang.calibrate_refused": "Calibration refused: the controller was not lying still with the buttons up.",
   "controls.boomerang.calibrate_reset": "No calibration",
   "controls.boomerang.calibrating": "Calibrating… don't move the controller.",

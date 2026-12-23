@@ -399,6 +399,15 @@ pub mod qobject {
         #[cxx_name = "calibrationRejected"]
         fn calibration_rejected(self: &SettingsModel) -> bool;
 
+        /// The port's motion gain in percent.
+        #[qinvokable]
+        #[cxx_name = "motionGainPercent"]
+        fn motion_gain_percent(self: &SettingsModel) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "setMotionGainPercent"]
+        fn set_motion_gain_percent(self: Pin<&mut SettingsModel>, percent: i32);
+
         #[qinvokable]
         fn calibrate(self: Pin<&mut SettingsModel>);
 
@@ -516,8 +525,10 @@ pub struct SettingsModelRust {
     key_events: HashSet<String>,
     /// The key name each Qt key code produced when pressed, for releasing it with empty text.
     key_names: HashMap<i32, String>,
-    /// The calibration in progress: the port and the still readings gathered so far.
-    calibrating: Option<(usize, Vec<[f32; 3]>)>,
+    /// The calibration in progress: the port, the still readings gathered so far, and when it
+    /// started. The timestamp is what keeps the button from waiting forever on a sensor that has
+    /// no readings.
+    calibrating: Option<(usize, Vec<[f32; 3]>, std::time::Instant)>,
     /// The key of the game whose settings this window edits; empty, the global ones. See
     /// [`qobject::SettingsModel::with`].
     game: String,
@@ -751,6 +762,10 @@ fn is_key_name(source: &Source, name: &str) -> bool {
 
 /// How many still readings the motion calibration gathers: half a second at 100 per second.
 const CALIBRATION_SAMPLES: usize = 50;
+/// How long the Calibrate button waits for still readings before giving up and reporting
+/// rejection. A sensor that has not moved, or is not there, should not leave the button
+/// forever in "calibrating".
+const CALIBRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The devices the port can be, in the order of QML's indices.
 const DEVICES: [Device; 4] = [Device::ZPad, Device::Controller, Device::Boomerang, Device::Keyboard];
@@ -1983,16 +1998,27 @@ impl qobject::SettingsModel {
                     None => {}
                 }
             }
-            // The calibration in progress gathers still readings and settles on the average.
+            // The calibration in progress gathers still readings and settles on the median:
+            // a single jerked sample would drag the mean, and a sensor that has not moved
+            // keeps the last reading instead of drifting.
             let raw = emu_core.host_input.raw_port_motion(&emu_core.settings.controls, port);
-            if let (Some((from, samples)), Some(raw)) = (&mut calibrating, raw)
+            if let Some((_, _, since)) = &mut calibrating
+                && since.elapsed() >= CALIBRATION_TIMEOUT
+            {
+                calibrating = None;
+                rejected = Some(true);
+                changed = true;
+            } else if let (Some((from, samples, _)), Some(raw)) = (&mut calibrating, raw)
                 && *from == port
             {
                 samples.push(raw);
                 if samples.len() >= CALIBRATION_SAMPLES {
-                    let n = samples.len() as f32;
-                    let media: [f32; 3] =
-                        std::array::from_fn(|i| samples.iter().map(|a| a[i]).sum::<f32>() / n);
+                    let media: [f32; 3] = std::array::from_fn(|i| {
+                        let mut values: Vec<f32> =
+                            samples.iter().map(|sample| sample[i]).collect();
+                        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        values[values.len() / 2]
+                    });
                     match MotionCalibration::from_rest(media) {
                         Some(calibration) => {
                             emu_core.settings.controls.player_mut(port).motion_calibration =
@@ -2220,13 +2246,35 @@ impl qobject::SettingsModel {
         self.rust().calibrating.is_some()
     }
 
+    pub fn motion_gain_percent(&self) -> i32 {
+        self.with(|emu_core| {
+            let port = self.port();
+            emu_core
+                .settings
+                .controls
+                .player(port)
+                .map_or(100, |player| player.motion_gain_percent as i32)
+        })
+    }
+
+    pub fn set_motion_gain_percent(self: Pin<&mut Self>, percent: i32) {
+        self.with(|emu_core| {
+            let port = self.port();
+            let player = emu_core.settings.controls.player_mut(port);
+            player.motion_gain_percent = percent.clamp(25, 200) as u16;
+            emu_core.save_settings();
+            emu_core.ports_changed();
+        });
+    }
+
     pub fn calibration_rejected(&self) -> bool {
         self.rust().calibration_rejected
     }
 
     pub fn calibrate(mut self: Pin<&mut Self>) {
         let port = self.port();
-        self.as_mut().rust_mut().calibrating = Some((port, Vec::new()));
+        self.as_mut().rust_mut().calibrating =
+            Some((port, Vec::new(), std::time::Instant::now()));
     }
 
     pub fn reset_calibration(mut self: Pin<&mut Self>) {

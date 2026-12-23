@@ -53,6 +53,7 @@
   "controls.axis.none": "Nenhum",
   "controls.boomerang.calibrate": "Calibrar",
   "controls.boomerang.calibrate_hint": "Para calibrar, deixe o controle parado numa superfície plana, com os botões para cima, e clique em Calibrar. Os jogos ainda fazem a calibração deles por cima desta.",
+  "controls.boomerang.gain": "Ganho do Boomerang: {n}%",
   "controls.boomerang.calibrate_refused": "Calibração recusada: o controle não estava parado com os botões para cima.",
   "controls.boomerang.calibrate_reset": "Sem calibração",
   "controls.boomerang.calibrating": "Calibrando… não mexa no controle.",

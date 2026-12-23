@@ -53,6 +53,7 @@
   "controls.axis.none": "Ninguno",
   "controls.boomerang.calibrate": "Calibrar",
   "controls.boomerang.calibrate_hint": "Para calibrar, deja el mando quieto sobre una superficie plana, con los botones hacia arriba, y haz clic en Calibrar. Los juegos siguen haciendo su propia calibración encima de esta.",
+  "controls.boomerang.gain": "Ganancia del Boomerang: {n}%",
   "controls.boomerang.calibrate_refused": "Calibración rechazada: el mando no estaba quieto con los botones hacia arriba.",
   "controls.boomerang.calibrate_reset": "Sin calibración",
   "controls.boomerang.calibrating": "Calibrando… no muevas el mando.",
