@@ -392,6 +392,14 @@ pub mod qobject {
         #[qinvokable]
         fn rotation(self: &SettingsModel) -> f64;
 
+        /// The 3D tilt about the image's X axis, in degrees.
+        #[qinvokable]
+        fn tilt_x(self: &SettingsModel) -> f64;
+
+        /// The 3D tilt about the image's Y axis, in degrees.
+        #[qinvokable]
+        fn tilt_y(self: &SettingsModel) -> f64;
+
         #[qinvokable]
         fn calibrating(self: &SettingsModel) -> bool;
 
@@ -2239,6 +2247,22 @@ impl qobject::SettingsModel {
             let in_plane = (x * x + y * y).sqrt();
             let rotation = x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
             f64::from(rotation).to_degrees()
+        })
+    }
+
+    pub fn tilt_x(&self) -> f64 {
+        let port = self.port();
+        self.with(|emu_core| {
+            let [_x, y, z] = emu_core.host_input.port_motion(&emu_core.settings.controls, port);
+            f64::from(y.atan2(z).to_degrees())
+        })
+    }
+
+    pub fn tilt_y(&self) -> f64 {
+        let port = self.port();
+        self.with(|emu_core| {
+            let [x, _y, z] = emu_core.host_input.port_motion(&emu_core.settings.controls, port);
+            f64::from(x.atan2(z).to_degrees())
         })
     }
 

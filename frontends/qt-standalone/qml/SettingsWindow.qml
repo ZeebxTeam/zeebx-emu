@@ -746,12 +746,53 @@ ApplicationWindow {
                                 Layout.preferredWidth: 360
                                 Layout.preferredHeight: 324
 
+                                // The back image gives the flat drawing depth: a second copy,
+                                // offset and at half the tilt, reads like an extruded body. Both
+                                // tilt together so the sensor's X/Y/Z maps to the same axes.
                                 Image {
                                     anchors.centerIn: parent
                                     width: 360
                                     fillMode: Image.PreserveAspectFit
                                     source: "qrc:/zeebx/boomerang.png"
                                     rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
+                                    opacity: 0.25
+                                    transform: [
+                                        Rotation {
+                                            axis.x: 1
+                                            axis.y: 0
+                                            axis.z: 0
+                                            angle: window.dependsOn([controlsTab.tick], cfg.tiltX()) * 0.5
+                                        },
+                                        Rotation {
+                                            axis.x: 0
+                                            axis.y: 1
+                                            axis.z: 0
+                                            angle: window.dependsOn([controlsTab.tick], cfg.tiltY()) * 0.5
+                                        }
+                                    ]
+                                    smooth: true
+                                }
+
+                                Image {
+                                    anchors.centerIn: parent
+                                    width: 360
+                                    fillMode: Image.PreserveAspectFit
+                                    source: "qrc:/zeebx/boomerang.png"
+                                    rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
+                                    transform: [
+                                        Rotation {
+                                            axis.x: 1
+                                            axis.y: 0
+                                            axis.z: 0
+                                            angle: window.dependsOn([controlsTab.tick], cfg.tiltX())
+                                        },
+                                        Rotation {
+                                            axis.x: 0
+                                            axis.y: 1
+                                            axis.z: 0
+                                            angle: window.dependsOn([controlsTab.tick], cfg.tiltY())
+                                        }
+                                    ]
                                     smooth: true
                                 }
                             }
