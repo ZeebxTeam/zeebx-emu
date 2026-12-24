@@ -423,6 +423,7 @@ fn main() -> ExitCode {
                 true => ui::settings::ZWheel {
                     end_of_life: true,
                     always_transitions: false,
+                    ..Default::default()
                 },
                 false => ui::settings::Settings::load().z_wheel,
             };
@@ -834,9 +835,9 @@ fn run(path: &str, options: Options) -> Result<(), Box<dyn std::error::Error>> {
             None => println!("applet:    no .mif found next to the module"),
         }
     }
-    // Without a frame loop nobody dumped the memory, and it is precisely when the game spent its
-    // budget before even existing that this snapshot helps most.
-    if dump_heap && !ran_frames {
+    // Snapshot the heap and module at the end as well, including after a normal run. (Analysis
+    // build: allows inspecting the heap after an exploit payload without forcing a guest fault.)
+    if dump_heap {
         dump_memory(&machine)?;
     }
     #[cfg(debug_assertions)]
@@ -918,7 +919,7 @@ fn run(path: &str, options: Options) -> Result<(), Box<dyn std::error::Error>> {
     let urls = machine.web_requests();
     if !urls.is_empty() {
         println!(
-            "network:   the game requested {} address(es) through IWeb",
+            "network:   {} line(s) the game asked of IWeb",
             urls.len()
         );
         for url in &urls {

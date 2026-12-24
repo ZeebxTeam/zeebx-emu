@@ -17,7 +17,7 @@ pub mod zwheel_scene;
 use std::process::ExitCode;
 
 use cxx_qt::casting::Upcast;
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QString, QUrl, QVariant};
+use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QQmlEngine, QString, QUrl, QVariant};
 
 /// Launches a Qt Quick frontend using the shared `zeebx` QML module and OpenGL context.
 ///
@@ -32,6 +32,8 @@ pub fn launch(
     apply_palette: bool,
     fonts: &[&str],
 ) -> ExitCode {
+    // Before anything can ask for an update: it decides which of the release's manifests is ours.
+    emu_core::set_frontend(app_id);
     // Before the `QGuiApplication`: after it, the graphics API and the format are already chosen.
     bridge::qobject::prepare_gl();
     let mut owned_app = QGuiApplication::new();
@@ -52,6 +54,12 @@ pub fn launch(
     let game = QString::from(game.unwrap_or_default());
     properties.insert(QString::from("initialGame"), QVariant::from(&game));
     engine.as_mut().set_initial_properties(&properties);
+    // Qt 6.5 added `qrc:/qt/qml` to the default QML import path; Qt 6.4 (Ubuntu 24.04) does not
+    // search it unless added explicitly. Without it, `import zeebx.htpc` resolves only the C++
+    // types registered in the meta-type table, not the QML components listed in `qmldir`
+    // (`ButtonGlyph`, `PromptHint`, `BatteryIcon`) when loaded from a subdirectory (`themes/xwheel`)
+    // or an external theme folder.
+    QQmlEngine::add_import_path(engine.as_mut().upcast_pin(), &QString::from("qrc:/qt/qml"));
     // The library's covers, logos, ratings and save-state thumbnails: `image://zeebx/…`.
     library::register_images(engine.as_mut().upcast_pin());
     engine.load(&QUrl::from(qml_url));

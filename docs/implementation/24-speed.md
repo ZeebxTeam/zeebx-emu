@@ -274,9 +274,10 @@ core save states.
 The Qt **Shortcuts** tab gathers all the game window's keys in one place, like Dolphin's *Hotkey
 Settings*:
 
-- **Changeable**: the screenshot (keyboard only, F9), fast-forward (F10), rewind (F8) and restart
-  (keyboard only, R). Fast-forward and rewind accept a key or a button on any connected
-  controller.
+- **Changeable**: the screenshot (F9 by default), fast-forward (F10), rewind (F8), restart (R) and
+  the save state shortcuts. Every shortcut accepts a key; a controller button can also be bound
+  to each one in the Shortcuts tab (`Shortcuts::buttons` for the ones that keep their keyboard
+  half as text, and the source lists of fast-forward and rewind). The defaults are keyboard only.
 - **Fixed**, read-only: Esc, P, F11.
 
 **Restart opens the same game again**, right away, without confirmation, like a console's reset
@@ -294,7 +295,9 @@ characters: not every font has ⏸ and ↻.
 A button that belongs to a shortcut **does not reach the game** (`Shortcuts::reserved`). If it is
 also a Zeebo button, the editor warns, but lets you save. The defaults are keyboard only: the
 Zeebo controller uses almost every button of a regular controller, and any button reserved out
-of the box would steal one from some game.
+of the box would steal one from some game. The controller shortcuts that are not held — save
+state, slot changes, undo, screenshot and restart — fire on the press edge, polled in
+`Core::step`, so holding the button does not repeat them.
 
 Android has no F10. Fast-forward, rewind and turbo get **on-screen pieces**, next to HOME and
 above the diamond, and a physical controller button can be bound to each one in the settings.

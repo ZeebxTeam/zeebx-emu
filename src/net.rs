@@ -61,6 +61,15 @@ pub fn split_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((machine.to_string(), port, path.to_string()))
 }
 
+/// Sends a GET and returns what came back.
+///
+/// This is the shape the Boomerang Sports titles use: `IWeb::GetResponse`, the parameters in the
+/// URL, and one raw header line (`X-Method: GET\r\n`) handed over through `AddOpt`. There is no
+/// body, and inventing one would send the server something the game never sent.
+pub fn get(url: &str, delta: Option<&str>) -> Result<Response, String> {
+    request("GET", url, None, delta)
+}
+
 /// Sends a POST and returns what came back.
 ///
 /// The `Content-Type` is `application/octet-stream` because that is what the game declares — the
@@ -72,11 +81,21 @@ pub fn split_url(url: &str) -> Result<(String, u16, String), String> {
 /// server — by changing the emulator's configuration, not by patching the game binary in memory. It
 /// also allows testing without privileges, since port 80 requires root.
 pub fn post(url: &str, body: &[u8], delta: Option<&str>) -> Result<Response, String> {
+    request("POST", url, Some(body), delta)
+}
+
+/// Connects, sends one request, and reads the answer.
+fn request(
+    method: &str,
+    url: &str,
+    body: Option<&[u8]>,
+    delta: Option<&str>,
+) -> Result<Response, String> {
     // The ROMBundler side module resolves symbols in the main module, and that one does not export
     // `getaddrinfo`. Calling `ToSocketAddrs` here makes the `dlopen` fail before the game opens.
     #[cfg(target_os = "emscripten")]
     {
-        let _ = (url, body, delta);
+        let _ = (method, url, body, delta);
         return Err(
             "HTTP networking is not available in this WebAssembly build: the main module does not export getaddrinfo"
                 .to_string(),
@@ -100,14 +119,25 @@ pub fn post(url: &str, body: &[u8], delta: Option<&str>) -> Result<Response, Str
         stream.set_read_timeout(Some(TIMEOUT)).ok();
         stream.set_write_timeout(Some(TIMEOUT)).ok();
 
-        let header = format!(
-            "POST {path} HTTP/1.1\r\nHost: {machine}\r\nContent-Type: application/octet-stream\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        );
+        // `Content-Type` and `Content-Length` belong to a request that carries a body; a GET with
+        // an empty one is not the same message, and the server's log would no longer describe the
+        // console.
+        let header = match body {
+            Some(body) => format!(
+                "{method} {path} HTTP/1.1\r\nHost: {machine}\r\nContent-Type: application/octet-stream\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            ),
+            None => format!(
+                "{method} {path} HTTP/1.1\r\nHost: {machine}\r\nConnection: close\r\n\r\n"
+            ),
+        };
         stream
             .write_all(header.as_bytes())
-            .and_then(|()| stream.write_all(body))
+            .and_then(|()| match body {
+                Some(body) => stream.write_all(body),
+                None => Ok(()),
+            })
             .and_then(|()| stream.flush())
             .map_err(|e| format!("while sending to {target}: {e}"))?;
 
@@ -199,5 +229,48 @@ mod tests {
         let r = split_response(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
         assert_eq!((r.status, r.body.len()), (200, 0));
         assert!(split_response(b"lixo").is_err());
+    }
+
+    /// A GET carries no body and no entity headers — and that is measurable on the wire.
+    ///
+    /// The Boomerang Sports titles ask for their ranking this way: `IWeb::GetResponse` with the
+    /// parameters in the URL and one raw header line. Sending `Content-Length: 0` would be a
+    /// different message from the console's, and the study server's log would stop describing the
+    /// game.
+    #[test]
+    fn a_get_has_no_body_and_no_entity_headers() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 256];
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&chunk[..n]);
+                if seen.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n1;2;")
+                .unwrap();
+            seen
+        });
+
+        let response = get(&format!("http://127.0.0.1:{port}/x.php?a=1"), None).unwrap();
+        let seen = String::from_utf8_lossy(&server.join().unwrap()).to_string();
+
+        assert_eq!((response.status, response.body.as_slice()), (200, b"1;2;".as_slice()));
+        assert!(seen.starts_with("GET /x.php?a=1 HTTP/1.1\r\n"), "{seen:?}");
+        assert!(seen.contains("Host: 127.0.0.1\r\n"), "{seen:?}");
+        assert!(seen.ends_with("\r\n\r\n"), "{seen:?}");
+        assert!(!seen.contains("Content-Length"), "{seen:?}");
+        assert!(!seen.contains("Content-Type"), "{seen:?}");
     }
 }

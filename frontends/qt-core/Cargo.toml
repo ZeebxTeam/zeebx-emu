@@ -1,6 +1,6 @@
 [package]
 name = "zeebx-qt-core"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 license = "GPL-2.0-or-later"
 description = "Shared Qt Quick bridge and OpenGL glue for Zeebx Qt frontends"

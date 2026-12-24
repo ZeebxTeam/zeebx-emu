@@ -33,6 +33,7 @@ emulator is written is in [`implementation/`](implementation/).
 | [05-emulation-strategy.md](05-emulation-strategy.md) | Proposed architecture, phases, risks, technical decisions |
 | [06-sources.md](06-sources.md) | All the sources, with links |
 | [07-vendor-inventory.md](07-vendor-inventory.md) | What was downloaded and where it is |
+| [08-online-services.md](08-online-services.md) | Every title that talks to a server: routes, formats, parsers, and what is still unknown |
 | [implementation/](implementation/) | **How the emulator is built inside** — module by module, with the decisions and the reason for each one |
 
 ## Test material

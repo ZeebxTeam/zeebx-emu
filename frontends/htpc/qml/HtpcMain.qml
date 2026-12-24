@@ -337,6 +337,25 @@ ApplicationWindow {
         id: coreSettings
     }
 
+    // The check made on opening (`atualizacoes.ao_abrir`) answers on its own time. A new version
+    // is said once, as a toast, and never over a game; installing it is in Settings, Updates.
+    Notices {
+        id: updateNotices
+    }
+
+    Timer {
+        interval: 1000
+        repeat: true
+        running: root.visible && !root.playing
+        onTriggered: {
+            const text = updateNotices.updateNoticeText()
+            if (text === "")
+                return
+            updateNotices.dismissUpdate()
+            root.showToast(text, false)
+        }
+    }
+
     FolderBrowser {
         id: folderBrowser
     }
@@ -428,7 +447,7 @@ ApplicationWindow {
                         event.accepted = true
                         return
                     }
-                    if (screen.isScreenshotShortcut(event.key) && !event.isAutoRepeat) {
+                    if (screen.isScreenshotShortcut(event.key, event.text) && !event.isAutoRepeat) {
                         screen.screenshot(Qt.formatDateTime(new Date(), "yyyy-MM-dd_HH-mm-ss"))
                         event.accepted = true
                         return
@@ -439,7 +458,7 @@ ApplicationWindow {
                         return
                     }
                     if (!event.isAutoRepeat)
-                        screen.key(event.key, true)
+                        screen.key(event.key, event.text, true)
                     event.accepted = true
                     return
                 }
@@ -501,7 +520,7 @@ ApplicationWindow {
 
             Keys.onReleased: (event) => {
                 if (root.playing && !root.quickMenuOpen && !event.isAutoRepeat) {
-                    screen.key(event.key, false)
+                    screen.key(event.key, event.text, false)
                     event.accepted = true
                 }
             }

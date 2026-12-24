@@ -173,10 +173,29 @@ impl<C: CpuBackend> Machine<C> {
                     0 => String::new(),
                     p => self.cpu.read_cstring(p, MAX_STRING),
                 };
+                // The rest of the arguments are the option list: `{int32 id, void *value}` pairs
+                // closed by `WEBOPT_END` (zero), from `inc/AEEIxOpts.h`. Reading them is what turns
+                // a URL into the request the game actually asked for.
+                let options = self.web_options();
                 self.web_requests.insert(match url.is_empty() {
                     true => format!("(no URL) r1={r1:#x} r2={output:#x}"),
-                    false => url,
+                    false if options.is_empty() => url.clone(),
+                    false => format!("GET {url} [{}]", options.join("; ")),
                 });
+                // The reply is fetched and recorded, but **not delivered**: the game must not read
+                // an `IWebResp` we invented. Only when the connection was redirected, because
+                // pointing at a host that has been offline since 2011 costs five seconds per screen
+                // and teaches nothing.
+                if self.network
+                    && self.network_to.is_some()
+                    && !url.is_empty()
+                    && let Ok(response) = host_net::get(&url, self.network_to.as_deref())
+                {
+                    self.web_requests
+                        .insert(format!("{url} -> {} ({} bytes)", response.status, response.body.len()));
+                    self.log_body("response", &response.body);
+                    self.web_response = response.body;
+                }
                 // Zeroed output pointer: the game needs to see that there is no response, instead
                 // of carrying on with garbage.
                 if output != 0 {
@@ -190,7 +209,13 @@ impl<C: CpuBackend> Machine<C> {
             //
             // `AddOptBuffer` is slot 6, which in the firmware builds a descriptor on the stack and
             // calls this same function. Accepting both is the same decision.
-            "AddOpt" | "AddOptBuffer" => SUCCESS,
+            //
+            // This is also where a raw header line becomes visible: the Boomerang Sports titles
+            // hand over `X-Method: GET\r\n`, CRLF included, as the value of `WEBOPT_HEADER`.
+            "AddOpt" | "AddOptBuffer" => {
+                self.note_web_option()?;
+                SUCCESS
+            }
             // The `IWeb` slots that the firmware's vtable shows to exist and that have not shown up
             // in use yet. Answering success lets them show up in the call report instead of
             // bringing the game down — which is how slot 6 was found.
@@ -396,5 +421,125 @@ impl<C: CpuBackend> Machine<C> {
         bytes.extend_from_slice(pending);
         bytes.resize(MD5_CTX_SIZE as usize, 0);
         self.cpu.write_mem(ctx, &bytes)
+    }
+}
+
+impl<C: CpuBackend> Machine<C> {
+    /// The option list of an `IWeb` request, already formatted for the report.
+    ///
+    /// The pairs come from the varargs, one `{int32 id, void *value}` after another, closed by
+    /// `WEBOPT_END` (zero). The cap is for a caller that forgets the terminator: reading past the
+    /// arguments would be reading the game's own locals, and a stack word that happened to look
+    /// like an id would become invented evidence.
+    fn web_options(&self) -> Vec<String> {
+        const MAX: u32 = 8;
+        let mut out = Vec::new();
+        for i in 0..MAX {
+            let Ok(id) = self.stack_arg(1 + i * 2) else {
+                break;
+            };
+            let Some(name) = web_option_name(id) else {
+                break;
+            };
+            let value = self.stack_arg(2 + i * 2).unwrap_or(0);
+            out.push(format!("{name}={}", self.web_option_text(id, value)));
+        }
+        out
+    }
+
+    /// Formats one option value the way its range says it should be read.
+    ///
+    /// The ranges are `AEEIxOpts.h`'s: strings up to `0x01ffff`, 32-bit quantities up to
+    /// `0x02ffff`, interface pointers from `0x00030000`.
+    fn web_option_text(&self, id: u32, value: u32) -> String {
+        match id {
+            0x0002_0000..=0x0002_ffff => format!("{}", value as i32),
+            0x0003_0000..=0x0003_ffff => format!("{value:#010x}"),
+            _ => {
+                let text = self.cpu.read_cstring(value, MAX_STRING);
+                match text.is_empty() {
+                    true => format!("{value:#010x}"),
+                    false => format!("{text:?}"),
+                }
+            }
+        }
+    }
+
+    /// Records what `IWeb::AddOpt` was given, or slot 6, which builds the same descriptor.
+    ///
+    /// It is the only place a raw header line becomes visible: the Boomerang Sports titles pass
+    /// `X-Method: GET\r\n` as the value of `WEBOPT_HEADER`, so the CRLF is part of the literal.
+    fn note_web_option(&mut self) -> Result<(), CpuError> {
+        let first = self.cpu.read_reg(Reg::R1);
+        // Slot 6 passes the id in `r1`; slot 3 passes a pointer to the pair. A guest pointer is not
+        // going to land on `0x00010001`, and this check is what tells the two apart.
+        let (id, value, exact) = match web_option_name(first) {
+            Some(_) => {
+                let third = self.cpu.read_reg(Reg::R3);
+                (first, self.cpu.read_reg(Reg::R2), (third != 0).then_some(third))
+            }
+            None => (
+                self.cpu.read_u32(first).unwrap_or(0),
+                self.cpu.read_u32(first.wrapping_add(4)).unwrap_or(0),
+                None,
+            ),
+        };
+        let Some(name) = web_option_name(id) else {
+            self.assumptions
+                .insert("an unknown IWeb option was ignored");
+            self.web_requests
+                .insert(format!("option {id:#010x} (unknown)"));
+            return Ok(());
+        };
+        let text = match exact {
+            // A buffer, not a C string: its length came with it, and the NUL may not be there.
+            Some(len) if len <= 1024 => {
+                let bytes = self.read_bytes(value, len)?;
+                format!("{:?}", String::from_utf8_lossy(&bytes))
+            }
+            _ => self.web_option_text(id, value),
+        };
+        self.web_requests.insert(format!("{name} {text}"));
+        Ok(())
+    }
+}
+
+/// The names of the options an `IWeb` request can carry, from `sdk/inc/AEEWeb.h` with the ranges of
+/// `inc/AEEIxOpts.h`. `WEBOPT_END` is zero and is not an option: it closes the list.
+fn web_option_name(id: u32) -> Option<&'static str> {
+    Some(match id {
+        0x0001_0001 => "METHOD",
+        0x0001_0002 => "HEADER",
+        0x0001_0003 => "PROXYSPEC",
+        0x0001_0004 => "AUTHBASIC",
+        0x0001_0005 => "USERAGENT",
+        0x0001_0006 => "REQUESTURI",
+        0x0001_0007 => "REQUESTHOST",
+        0x0002_0001 => "FLAGS",
+        0x0002_0002 => "HANDLERDATA",
+        0x0002_0003 => "STATUSHANDLER",
+        0x0002_0004 => "HEADERHANDLER",
+        0x0002_0005 => "CONNECTTIMEOUT",
+        0x0002_0006 => "CONTENTLENGTH",
+        0x0002_0007 => "IDLECONNTIMEOUT",
+        0x0002_0008 => "ACTIVEXACTIONS",
+        0x0002_0009 => "NETWORK",
+        0x0003_0001 => "BODY",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_request_options_by_the_ranges_of_aeeixopts() {
+        assert_eq!(web_option_name(0x0001_0001), Some("METHOD"));
+        assert_eq!(web_option_name(0x0001_0002), Some("HEADER"));
+        assert_eq!(web_option_name(0x0003_0001), Some("BODY"));
+        // `WEBOPT_END` closes the list and is not an option; neither is an id we never met.
+        assert_eq!(web_option_name(0), None);
+        assert_eq!(web_option_name(0x0001_00ff), None);
     }
 }

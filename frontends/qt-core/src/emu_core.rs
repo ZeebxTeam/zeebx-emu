@@ -49,6 +49,23 @@ thread_local! {
     static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
 }
 
+/// The release file that describes **this** frontend's packages, set once by `launch`.
+///
+/// `zeebx-qt` and `zeebx-htpc` are separate installers, each with its own manifest in the same
+/// release (`tools/update_manifest.py`). Installing the other one's would put the desktop
+/// interface in place of the TV one, or the other way round.
+static UPDATE_MANIFEST: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records which frontend this is: `zeebx-qt` reads `latest-qt.json`, `zeebx-htpc` reads
+/// `latest-htpc.json`.
+pub fn set_frontend(app_id: &str) {
+    let _ = UPDATE_MANIFEST.set(update_manifest(app_id));
+}
+
+fn update_manifest(app_id: &str) -> String {
+    format!("latest-{}.json", app_id.strip_prefix("zeebx-").unwrap_or(app_id))
+}
+
 /// Runs `f` with the interface state, creating it the first time.
 pub fn with<T>(f: impl FnOnce(&mut Core) -> T) -> T {
     CORE.with(|emu_core| {
@@ -92,6 +109,11 @@ pub struct Tick {
     pub metrics: Vec<String>,
     /// This tick's RetroAchievements notices: the recognized game, an achievement.
     pub achievements: Vec<super::achievements::AchievementNotice>,
+    /// The notice of a save state controller shortcut triggered in this pass.
+    pub state_notice: Option<(StateNotice, bool)>,
+    /// A controller restart shortcut replaced the session: the cached frame belongs to the old
+    /// session and must be forgotten before drawing the new one.
+    pub restarted: bool,
 }
 
 /// What to say about a screenshot that finished, already translated.
@@ -221,9 +243,9 @@ pub struct Core {
     /// the log of **this** run, not the preference.
     pub log_dismissed: bool,
     calibration: Calibration,
-    /// The keys pressed in the game window, as `egui::Key`. See
+    /// The keys pressed in the game window, by canonical key name. See
     /// [`zeebx::ui::host_input::key_pressed`].
-    key_events: HashSet<Key>,
+    key_events: HashSet<String>,
     /// Where the screenshot saving threads answer. See [`Core::screenshot`].
     save_results: (Sender<SaveResult>, Receiver<SaveResult>),
     /// The save state shortcuts' slot, zero-based. It carries over from one game to the next, as
@@ -231,6 +253,8 @@ pub struct Core {
     slot: usize,
     /// The RetroAchievements achievements. See [`super::achievements`].
     pub achievements: super::achievements::InCore,
+    /// Which controller-bound shortcuts were held on the previous pass, for edge detection.
+    controller_shortcuts_held: [bool; 7],
 }
 
 impl Core {
@@ -285,6 +309,7 @@ impl Core {
             save_results: mpsc::channel(),
             slot: 0,
             achievements: Default::default(),
+            controller_shortcuts_held: [false; 7],
         };
         emu_core.search_again();
         // At startup, the question to GitHub, as in egui: the answer arrives through the library's
@@ -417,7 +442,8 @@ impl Core {
     pub fn install_update(&mut self) {
         let in_progress = self.update_installation.as_ref().is_some_and(|a| !a.finished());
         if let (Some(updater::Response::NewVersion(release)), false) = (&self.updater, in_progress) {
-            self.update_installation = Some(updater::install(release, "latest-qt.json"));
+            let manifest = UPDATE_MANIFEST.get().map_or("latest-qt.json", String::as_str);
+            self.update_installation = Some(updater::install(release, manifest));
         }
     }
 
@@ -1053,13 +1079,18 @@ impl Core {
 
     /// A key from the game window. Each event goes to the session right away: see
     /// [`RunningGame::keyboard_changed`].
-    pub fn key(&mut self, key: Key, pressed: bool) {
+    pub fn key(&mut self, key: &str, pressed: bool) {
         match pressed {
-            true => self.key_events.insert(key),
-            false => self.key_events.remove(&key),
+            true => self.key_events.insert(key.to_string()),
+            false => self.key_events.remove(key),
         };
         if let Some(running_game) = self.running_game.as_mut() {
-            running_game.keyboard_changed(self.key_events.iter().filter_map(|key| input::avk_for(*key)));
+            running_game.keyboard_changed(
+                self.key_events
+                    .iter()
+                    .filter_map(|name| Key::from_name(name))
+                    .filter_map(input::avk_for),
+            );
         }
     }
 
@@ -1087,15 +1118,20 @@ impl Core {
         Ok(())
     }
 
-    /// Whether the key is the restart one. Like the screenshot one, it is checked before the game.
-    pub fn is_reset_shortcut(&self, key: Key) -> bool {
-        Key::from_name(&self.settings.shortcuts.restart) == Some(key)
+    /// Whether the canonical key name is the restart one. Like the screenshot one, it is checked
+    /// before the game.
+    pub fn is_reset_shortcut(&self, name: &str) -> bool {
+        zeebx::ui::host_input::canonical_key_name(&self.settings.shortcuts.restart)
+            == zeebx::ui::host_input::canonical_key_name(name)
+            && !self.settings.shortcuts.restart.is_empty()
     }
 
-    /// Whether the key is the screenshot one. The game window asks before passing it to the game:
-    /// the shortcut wins over a button mapped to the same key.
-    pub fn is_screenshot_shortcut(&self, key: Key) -> bool {
-        Key::from_name(&self.settings.shortcuts.screenshot) == Some(key)
+    /// Whether the canonical key name is the screenshot one. The game window asks before passing
+    /// it to the game: the shortcut wins over a button mapped to the same key.
+    pub fn is_screenshot_shortcut(&self, name: &str) -> bool {
+        zeebx::ui::host_input::canonical_key_name(&self.settings.shortcuts.screenshot)
+            == zeebx::ui::host_input::canonical_key_name(name)
+            && !self.settings.shortcuts.screenshot.is_empty()
     }
 
     /// What the save state shortcut asks for, if the key, with these modifiers, is one of them.
@@ -1133,6 +1169,62 @@ impl Core {
     ) -> Option<(StateNotice, bool)> {
         let request = self.state_request(key, modifiers)?;
         self.run_state_request(request, None)
+    }
+
+    /// Reads controller buttons assigned to the non-hold shortcuts on this pass and fires each
+    /// one on the press edge, so holding a button does not save or restart every frame.
+    fn poll_controller_shortcuts(&mut self) -> ControllerShortcutEvents {
+        self.host_input.gamepads.poll();
+        let empty = HashSet::new();
+        let pressed = {
+            let shortcuts = &self.settings.shortcuts;
+            let lists: [&[zeebx::input::bindings::Source]; 7] = [
+                &shortcuts.buttons.screenshot,
+                &shortcuts.buttons.restart,
+                &shortcuts.buttons.save_state,
+                &shortcuts.buttons.load_state,
+                &shortcuts.buttons.next_slot,
+                &shortcuts.buttons.previous_slot,
+                &shortcuts.buttons.undo_load,
+            ];
+            std::array::from_fn(|index| self.host_input.shortcut_pressed(lists[index], &empty))
+        };
+        let mut fire = [false; 7];
+        for index in 0..7 {
+            fire[index] = pressed[index] && !self.controller_shortcuts_held[index];
+        }
+        self.controller_shortcuts_held = pressed;
+
+        let mut events = ControllerShortcutEvents::default();
+        for (index, request) in [
+            (2, StateRequest::Save),
+            (3, StateRequest::Load),
+            (4, StateRequest::Next),
+            (5, StateRequest::Previous),
+            (6, StateRequest::Undo),
+        ] {
+            if fire[index] {
+                events.state_notice = self.run_state_request(request, None);
+            }
+        }
+        if fire[0] {
+            self.screenshot(&screenshot_timestamp());
+        }
+        if fire[1] {
+            match self.restart() {
+                Ok(()) => {
+                    events.restarted = true;
+                    events.state = Some(self.state());
+                }
+                Err(reason) => {
+                    events.state = Some(
+                        self.catalog
+                            .format("play.restart_failed", &[("reason", &reason)]),
+                    );
+                }
+            }
+        }
+        events
     }
 
     /// Runs the save state request on `slot`, or on the current slot. Chosen from the menu, the
@@ -1343,9 +1435,18 @@ impl Core {
     pub fn step(&mut self, area: [f32; 2]) -> Tick {
         // Before anything else: the notice has to go out also on the turn in which the game closed.
         let screenshot = self.screenshot_notice();
+        let controller = if self.running_game.is_some() {
+            self.poll_controller_shortcuts()
+        } else {
+            self.controller_shortcuts_held = [false; 7];
+            ControllerShortcutEvents::default()
+        };
         let Some(running_game) = self.running_game.as_mut() else {
             return Tick {
                 screenshot,
+                state_notice: controller.state_notice,
+                restarted: controller.restarted,
+                state: controller.state,
                 ..Tick::default()
             };
         };
@@ -1354,7 +1455,11 @@ impl Core {
         let effective = self.custom_settings.as_ref().unwrap_or(&self.settings);
         let pads = self.host_input.pads(&effective.controls, &self.settings.shortcuts, &self.key_events);
         let motions = self.host_input.motions(&effective.controls);
-        let keyboard = self.key_events.iter().filter_map(|key| input::avk_for(*key));
+        let keyboard = self
+            .key_events
+            .iter()
+            .filter_map(|name| Key::from_name(name))
+            .filter_map(input::avk_for);
         // Fast-forward belongs to the session, not to a port: the key or the button of any
         // controller. See `docs/implementation/24-speed.md`.
         // Rewind comes first: while going back, the game does not advance and fast-forward is
@@ -1418,6 +1523,9 @@ impl Core {
             self.report.save(running_game);
         }
         let mut tick = Tick::default();
+        tick.restarted = controller.restarted;
+        tick.state_notice = controller.state_notice;
+        tick.state = controller.state;
         if let Some(running_game) = self.running_game.as_mut() {
             let paused = running_game.paused();
             let (notices, changed) =
@@ -1531,6 +1639,43 @@ impl Core {
     }
 }
 
+/// What a controller-bound shortcut did on this pass.
+#[derive(Default)]
+struct ControllerShortcutEvents {
+    state_notice: Option<(StateNotice, bool)>,
+    /// A restart succeeded and replaced the session.
+    restarted: bool,
+    /// A status line to show, such as the result of a restart.
+    state: Option<String>,
+}
+
+/// The current UTC time in the screenshot file-name shape. The keyboard path formats local time
+/// in QML; a controller shortcut has no Qt event to carry that, and the file name only needs to
+/// sort chronologically.
+fn screenshot_timestamp() -> String {
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs());
+    let days = (seconds / 86_400) as i64;
+    let rem = seconds % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}-{:02}-{:02}",
+        rem / 3_600,
+        (rem % 3_600) / 60,
+        rem % 60
+    )
+}
+
 /// Runs `f` with the rasterizer's context current, when there is one.
 fn in_context<T>(with_gpu: bool, f: impl FnOnce() -> T) -> T {
     let current = with_gpu && gl::gl_make_current();
@@ -1560,4 +1705,16 @@ fn qt_context() -> Result<(Arc<glow::Context>, String), String> {
     };
     gl::gl_done_current();
     Ok((Arc::new(context), gpu))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_manifest;
+
+    /// Each installer reads its own manifest: the desktop interface must never install the TV one.
+    #[test]
+    fn each_frontend_reads_its_own_manifest() {
+        assert_eq!(update_manifest("zeebx-qt"), "latest-qt.json");
+        assert_eq!(update_manifest("zeebx-htpc"), "latest-htpc.json");
+    }
 }

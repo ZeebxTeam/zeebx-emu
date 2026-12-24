@@ -88,6 +88,9 @@ ApplicationWindow {
         // was never mapped. On 6.11 it worked. Opened from the library, already built, both work.
         if (initialGame !== "")
             Qt.callLater(() => main.present(library.openPath(initialGame)))
+        else if (dependsOn([settings.cfg.version], settings.cfg.value("z_wheel.abrir_ao_iniciar"))
+                 && library.hasZWheel())
+            Qt.callLater(() => main.present(library.openZWheel()))
     }
 
     // The mode configured for the main window (`graphics.window`), as in egui. The settings call

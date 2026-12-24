@@ -416,12 +416,13 @@ impl App {
         // pixels and handed back in points.
         let scale = self.scale.max(1.0);
         let area = [self.screen[0] * scale, self.screen[1] * scale];
-        let aspect = match self.height {
-            0 => 4.0 / 3.0,
-            height => self.width as f32 / height as f32,
+        let (native_height, aspect) = match (self.width, self.height) {
+            (0, _) | (_, 0) => (480.0, 4.0 / 3.0),
+            (width, height) => (height as f32, width as f32 / height as f32),
         };
         let graphics = &self.settings.graphics;
-        let [width, height] = fit_viewport(area, graphics.scaling, graphics.keep_aspect, aspect);
+        let [width, height] =
+            fit_viewport(area, graphics.scaling, graphics.keep_aspect, native_height, aspect);
         ViewState {
             frame_serial: self.frame_serial,
             frame_width: width / scale,
@@ -1192,6 +1193,14 @@ mod tests {
         let view = app.view_state();
         assert_eq!(view.frame_height, 320.0);
         assert!((view.frame_width - 426.666_66).abs() < 0.01);
+
+        // A 240x400 phone game counts its own 400-pixel height, not 480: twice is 480x800 pixels
+        // (160x266.67 points).
+        app.width = 240;
+        app.height = 400;
+        let phone = app.view_state();
+        assert!((phone.frame_width - 160.0).abs() < 0.01);
+        assert!((phone.frame_height - 800.0 / 3.0).abs() < 0.01);
         let _ = std::fs::remove_dir_all(root);
     }
 }

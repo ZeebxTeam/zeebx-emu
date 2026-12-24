@@ -515,6 +515,11 @@ ApplicationWindow {
                         label: "settings.z_wheel_transitions"
                         hint: "settings.z_wheel_transitions.hint"
                     }
+                    Option {
+                        keyId: "z_wheel.abrir_ao_iniciar"
+                        label: "settings.z_wheel_start"
+                        hint: "settings.z_wheel_start.hint"
+                    }
 
                     SectionTitle { text: window.tr("settings.discord") }
                     Option {
@@ -604,12 +609,12 @@ ApplicationWindow {
                     focus: true
                     Keys.onPressed: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, true)
+                            cfg.key(event.key, event.text, event.modifiers, true)
                         event.accepted = true
                     }
                     Keys.onReleased: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, false)
+                            cfg.key(event.key, event.text, event.modifiers, false)
                         event.accepted = true
                     }
 
@@ -1106,6 +1111,113 @@ ApplicationWindow {
                                 }
                             }
 
+                            // The sticks from keys (issue #142), the way Dolphin and PCSX2 do it:
+                            // each direction of each axis is captured like a button, into the
+                            // entry `axis:x+`, and so it takes keys and controller buttons alike.
+                            // The rules — the key wins over the stick, opposites are the center,
+                            // two keys are the diagonal — live in `Player::pad`.
+                            SectionTitle {
+                                text: window.tr("controls.axis_keys")
+                                description: window.tr("controls.axis_keys.hint")
+                            }
+                            GridLayout {
+                                id: axisKeys
+
+                                // The console's directions: on `y` and `rz` the negative is up,
+                                // as on the device.
+                                readonly property var entries: [
+                                    "axis:x-", "axis:x+", "axis:y-", "axis:y+",
+                                    "axis:z-", "axis:z+", "axis:rz-", "axis:rz+",
+                                    "analog_modifier"
+                                ]
+                                function label(entry) {
+                                    if (!entry.startsWith("axis:"))
+                                        return window.tr("button." + entry)
+                                    const axis = entry.slice(5, -1)
+                                    const positive = entry.endsWith("+")
+                                    const vertical = axis === "y" || axis === "rz"
+                                    const direction = vertical ? (positive ? "button.down" : "button.up")
+                                                               : (positive ? "button.right" : "button.left")
+                                    return window.tr("axis." + axis) + " — " + window.tr(direction)
+                                }
+
+                                Layout.fillWidth: true
+                                columns: 4
+                                columnSpacing: 12
+                                rowSpacing: 4
+
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Label {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.row: index
+                                        Layout.column: 0
+                                        text: window.dependsOn([Language.version], axisKeys.label(modelData))
+                                    }
+                                }
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Label {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.row: index
+                                        Layout.column: 1
+                                        Layout.fillWidth: true
+                                        elide: Text.ElideRight
+                                        text: window.dependsOn([cfg.version, cfg.editedPort, Language.version], cfg.buttonSources(modelData))
+                                    }
+                                }
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Button {
+                                        required property int index
+                                        required property string modelData
+                                        readonly property bool waiting: window.dependsOn([controlsTab.tick], cfg.capturing() === modelData)
+                                        Layout.row: index
+                                        Layout.column: 2
+                                        focusPolicy: Qt.NoFocus
+                                        checkable: true
+                                        checked: waiting
+                                        text: window.tr(waiting ? "controls.assigning" : "controls.assign")
+                                        onClicked: {
+                                            cfg.capture(modelData)
+                                            window.listenForKeys(keyboard)
+                                        }
+                                    }
+                                }
+                                Repeater {
+                                    model: axisKeys.entries
+
+                                    Button {
+                                        required property int index
+                                        required property string modelData
+                                        Layout.row: index
+                                        Layout.column: 3
+                                        focusPolicy: Qt.NoFocus
+                                        text: window.tr("controls.clear")
+                                        onClicked: cfg.clearButton(modelData)
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Slider {
+                                    id: modifierStrength
+                                    Layout.preferredWidth: 280
+                                    from: 5
+                                    to: 100
+                                    stepSize: 5
+                                    value: window.dependsOn([cfg.version, cfg.editedPort], cfg.analogModifierPercent())
+                                    onMoved: cfg.setAnalogModifierPercent(Math.round(value))
+                                }
+                                Label {
+                                    text: window.tr("controls.analog_modifier.strength").replace("{n}", Math.round(modifierStrength.value))
+                                }
+                            }
+
                             Hint {
                                 Layout.topMargin: 12
                                 Layout.bottomMargin: 16
@@ -1149,12 +1261,12 @@ ApplicationWindow {
                     focus: true
                     Keys.onPressed: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, true)
+                            cfg.key(event.key, event.text, event.modifiers, true)
                         event.accepted = true
                     }
                     Keys.onReleased: (event) => {
                         if (!event.isAutoRepeat)
-                            cfg.key(event.key, event.modifiers, false)
+                            cfg.key(event.key, event.text, event.modifiers, false)
                         event.accepted = true
                     }
 
@@ -1171,10 +1283,10 @@ ApplicationWindow {
 
                         Repeater {
                             model: [
-                                ["screenshot", "controls.shortcut.screenshot", "controls.shortcut.waiting", "controls.shortcut.reset"],
+                                ["screenshot", "controls.shortcut.screenshot", "controls.shortcut.waiting_any", "controls.shortcut.reset"],
                                 ["avancar", "controls.shortcut.fast_forward", "controls.shortcut.waiting_any", "controls.shortcut.reset_ff"],
                                 ["voltar", "controls.shortcut.rewind", "controls.shortcut.waiting_any", "controls.shortcut.reset_rewind"],
-                                ["reiniciar", "controls.shortcut.restart", "controls.shortcut.waiting", "controls.shortcut.reset_restart"],
+                                ["reiniciar", "controls.shortcut.restart", "controls.shortcut.waiting_any", "controls.shortcut.reset_restart"],
                                 // The save state ones: the factory default changes with the
                                 // system, and the button says so.
                                 ["salvar_estado", "controls.shortcut.save_state", "controls.shortcut.waiting_combo", ""],

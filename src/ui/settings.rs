@@ -404,6 +404,9 @@ pub struct HtpcSettings {
     /// Show the controllers' battery as a percentage next to its icon. Off: the icon and its
     /// color say enough from the couch.
     pub battery_percent: bool,
+    /// Paint the light bar of DualSense and DUALSHOCK 4 pads with the theme's accent color.
+    /// Off: the pads go back to their own blue, and the emulator leaves them alone.
+    pub controller_light: bool,
 }
 
 impl Default for HtpcSettings {
@@ -419,6 +422,7 @@ impl Default for HtpcSettings {
             music: true,
             music_volume: 35,
             battery_percent: false,
+            controller_light: true,
         }
     }
 }
@@ -509,16 +513,16 @@ pub struct Shortcuts {
     /// [`crate::speed::rewind`].
     #[serde(rename = "voltar")]
     pub rewind: Vec<Source>,
-    /// Restart the open game, right away. Keyboard only, like the screenshot; empty is no key.
+    /// Restart the open game, right away. Empty is no key. A controller button can be bound in
+    /// [`Shortcuts::buttons`].
     #[serde(rename = "reiniciar")]
     pub restart: String,
     /// The game window's save states: save to the chosen slot, load from it, switch slots and undo
     /// the last load. See [`crate::ui::save_slots`].
     ///
     /// **A [`KeyCombo`], and not a single key**, unlike the ones above: on the Mac the F keys are
-    /// for brightness, volume and Mission Control, and the convention there uses ⌘. Keyboard only,
-    /// like the screenshot: a controller button that saves or loads a state is easy to press by
-    /// accident. Empty is no key.
+    /// for brightness, volume and Mission Control, and the convention there uses ⌘. A controller
+    /// button can be bound in [`Shortcuts::buttons`]. Empty is no key.
     #[serde(rename = "salvar_estado")]
     pub save_state: String,
     #[serde(rename = "carregar_estado")]
@@ -529,6 +533,41 @@ pub struct Shortcuts {
     pub previous_slot: String,
     #[serde(rename = "desfazer_carregar")]
     pub undo_load: String,
+    /// Controller buttons assigned to the shortcuts that keep their keyboard key in the fields
+    /// above. Fast-forward and rewind already carry their controller buttons in their own source
+    /// lists; these are the extra sources for the rest.
+    #[serde(default)]
+    pub buttons: ShortcutButtons,
+}
+
+/// Controller bindings for the shortcuts that are primarily keyboard keys.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutButtons {
+    pub screenshot: Vec<Source>,
+    pub restart: Vec<Source>,
+    pub save_state: Vec<Source>,
+    pub load_state: Vec<Source>,
+    pub next_slot: Vec<Source>,
+    pub previous_slot: Vec<Source>,
+    pub undo_load: Vec<Source>,
+}
+
+impl ShortcutButtons {
+    /// Every controller source assigned to any of these shortcuts.
+    pub fn all(&self) -> impl Iterator<Item = &Source> {
+        [
+            &self.screenshot,
+            &self.restart,
+            &self.save_state,
+            &self.load_state,
+            &self.next_slot,
+            &self.previous_slot,
+            &self.undo_load,
+        ]
+        .into_iter()
+        .flat_map(|sources| sources.iter())
+    }
 }
 
 impl Shortcuts {
@@ -576,7 +615,10 @@ impl Shortcuts {
     /// once: fast-forward and, say, jump. The shortcut wins, and the editor warns about the
     /// conflict.
     pub fn reserved(&self) -> impl Iterator<Item = &Source> {
-        self.fast_forward.iter().chain(&self.rewind)
+        self.fast_forward
+            .iter()
+            .chain(&self.rewind)
+            .chain(self.buttons.all())
     }
 }
 
@@ -592,6 +634,7 @@ impl Default for Shortcuts {
             next_slot: Self::DEFAULT_NEXT_SLOT.to_string(),
             previous_slot: Self::DEFAULT_PREVIOUS_SLOT.to_string(),
             undo_load: Self::DEFAULT_UNDO_LOAD.to_string(),
+            buttons: ShortcutButtons::default(),
         }
     }
 }
@@ -1285,6 +1328,7 @@ mod tests {
                 next_slot: "Alt+Shift+CloseBracket".into(),
                 previous_slot: String::new(),
                 undo_load: "Cmd+Z".into(),
+                buttons: ShortcutButtons::default(),
             },
             library: LibraryMode::Slider,
             game_names_from_file: true,
@@ -1363,6 +1407,7 @@ mod tests {
                 music: false,
                 music_volume: 80,
                 battery_percent: true,
+                controller_light: true,
             },
             favorites: ["01081970".to_string(), "zeebx_golf".to_string()].into(),
         };
@@ -1649,6 +1694,43 @@ mod tests {
         let player = loaded.controls.player(0).unwrap();
         assert_eq!(player.axes, crate::input::bindings::Player::default_axes());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_controller_shortcut_button_is_optional_and_reserved() {
+        let old: Settings = serde_json::from_str(r#"{"atalhos": {"screenshot": "F12"}}"#).unwrap();
+        assert_eq!(old.shortcuts.screenshot, "F12");
+        assert!(old.shortcuts.buttons.all().next().is_none());
+
+        let mut settings = Settings::default();
+        settings.shortcuts.buttons.save_state = vec![Source::button("Select")];
+        settings.shortcuts.buttons.load_state = vec![Source::button("RightThumb")];
+        assert!(
+            settings
+                .shortcuts
+                .reserved()
+                .any(|source| source == &Source::button("Select"))
+        );
+        let value = serde_json::to_value(&settings).unwrap();
+        let loaded: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.shortcuts.buttons, settings.shortcuts.buttons);
+        assert_eq!(loaded.shortcuts.buttons.save_state, vec![Source::button("Select")]);
+    }
+
+    /// The Z-Wheel-at-startup option is off for whoever already has a `settings.json`, and its
+    /// key is frozen in the file.
+    #[test]
+    fn the_z_wheel_start_option_is_off_by_default_and_kept_in_the_file() {
+        let old: Settings = serde_json::from_str(r#"{"z_wheel": {"fim_de_vida": false}}"#).unwrap();
+        assert!(!old.z_wheel.end_of_life);
+        assert!(!old.z_wheel.start_in_z_wheel);
+
+        let mut settings = Settings::default();
+        settings.z_wheel.start_in_z_wheel = true;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["z_wheel"]["abrir_ao_iniciar"], true);
+        let loaded: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.z_wheel, settings.z_wheel);
     }
 
     #[test]

@@ -63,7 +63,8 @@ place searched: there the installed copy usually has no write permission, and on
 be a file inside the installation, which disappears on the next update.
 
 It comes out **complete**, with everything written and nothing to guess — including the thirteen
-buttons of each port. The ports block is generated from the core's `Controls::default()`, not
+buttons of each port, and, commented out because the factory has none, the keys that push the
+sticks for whoever plays without a controller (`axis_x_neg`... `axis_rz_pos`, `analog_modifier`). The ports block is generated from the core's `Controls::default()`, not
 written by hand, and each line says what it would already be worth if it didn't exist; a test
 pins this equality, because an example written by hand quietly goes stale the day a default
 changes, and a file that lies about the default is worse than a file without the line.

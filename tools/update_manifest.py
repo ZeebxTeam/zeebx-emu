@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Builds the `latest-qt.json` that the emulator's updater reads from the release.
+"""Builds the `latest-qt.json` and `latest-htpc.json` that the emulator's updater reads from the
+release.
 
-The Qt interface asks for it (`src/ui/updater.rs`, function `install`), at the address of the
-chosen release: `.../releases/download/<tag>/latest-qt.json`. The manifest says, per system,
+Each Qt frontend asks for its own (`src/ui/updater.rs`, function `install`), at the address of the
+chosen release: `.../releases/download/<tag>/latest-qt.json` for `zeebx-qt`, `latest-htpc.json`
+for `zeebx-htpc`. They are separate installers, and one must never install the other. The manifest says, per system,
 which package to download and its minisign signature, which CI generated with
 `cargo packager signer sign` next to each package (`<package>.sig`). A package without a `.sig` is
 left out, and that system falls back to the notice with the page, as before.
@@ -65,7 +67,7 @@ def main() -> None:
         sys.exit(__doc__)
     folder, tag = pathlib.Path(sys.argv[1]), sys.argv[2]
     version = sys.argv[3] if len(sys.argv) == 4 else tag.removeprefix("v").removeprefix("V")
-    for frontend in ("qt",):
+    for frontend in ("qt", "htpc"):
         data = manifest(folder, frontend, tag, version)
         if data is None:
             print(f"{frontend}: no signed package, no latest-{frontend}.json")

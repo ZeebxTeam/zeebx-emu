@@ -56,16 +56,35 @@ impl PortSensor {
     }
 }
 
+/// The canonical spelling of a keyboard key, for comparing a stored mapping with the keys that
+/// are down now.
+///
+/// egui has two spellings for the arrows (`ArrowUp` and the captured `Up`); both name the same
+/// key. Anything egui does not know — a layout character such as `ç` on an ABNT2 keyboard — is
+/// kept as its lowercase character, so pressing it with or without Shift maps the same button.
+pub fn canonical_key_name(name: &str) -> String {
+    if let Some(key) = egui::Key::from_name(name) {
+        return key.name().to_string();
+    }
+    let mut chars = name.chars();
+    match (chars.next(), chars.next()) {
+        (Some(character), None) => character.to_lowercase().collect(),
+        _ => name.to_string(),
+    }
+}
+
 /// Whether a keyboard source of the mapping is pressed.
 ///
-/// **The comparison is by key, never by text.** The same button shows up with two spellings in
-/// `settings.json`: the factory mapping writes `ArrowUp` (`input/bindings.rs`), and a key captured
-/// on the controls screen writes `egui::Key::name()`, which is `Up`. `from_name` accepts both. The
-/// first version of the Qt window compared the text, and the keyboard dpad did not reach the
-/// games — only the Z-Wheel, which navigates by BREW keys and not by the controller.
-pub fn key_pressed(source: &Source, key_events: &HashSet<egui::Key>) -> bool {
+/// **The comparison is by canonical key name, never by the raw text.** The same button shows up
+/// with two spellings in `settings.json`: the factory mapping writes `ArrowUp`
+/// (`input/bindings.rs`), and a key captured on the controls screen writes `egui::Key::name()`,
+/// which is `Up`. `from_name` accepts both. Keys outside egui's table, such as `ç`, use the
+/// lowercase character itself. The first version of the Qt window compared the text, and the
+/// keyboard dpad did not reach the games - only the Z-Wheel, which navigates by BREW keys and not
+/// by the controller.
+pub fn key_pressed(source: &Source, key_events: &HashSet<String>) -> bool {
     match source {
-        Source::Key { name } => egui::Key::from_name(name).is_some_and(|key| key_events.contains(&key)),
+        Source::Key { name } => key_events.contains(&canonical_key_name(name)),
         _ => false,
     }
 }
@@ -99,7 +118,7 @@ impl DesktopInput {
         &mut self,
         controls: &Controls,
         shortcuts: &Shortcuts,
-        key_events: &HashSet<egui::Key>,
+        key_events: &HashSet<String>,
     ) -> Vec<(usize, Pad)> {
         self.gamepads.poll();
         controls
@@ -110,7 +129,7 @@ impl DesktopInput {
 
     /// Whether each port's turbo key is pressed: the keyboard key, or the button on that port's
     /// controller. See [`crate::speed::turbo::TURBO_BUTTON`].
-    pub fn turbos(&self, controls: &Controls, key_events: &HashSet<egui::Key>) -> [bool; PORTS] {
+    pub fn turbos(&self, controls: &Controls, key_events: &HashSet<String>) -> [bool; PORTS] {
         std::array::from_fn(|port| {
             let Some(player) = controls.player(port).filter(|j| j.enabled) else {
                 return false;
@@ -130,7 +149,7 @@ impl DesktopInput {
 
     /// Whether any of the `sources` shortcuts is pressed now: the key, or the button on any
     /// connected controller. The caller already did this round's `poll`, in [`DesktopInput::pads`].
-    pub fn shortcut_pressed(&self, sources: &[Source], key_events: &HashSet<egui::Key>) -> bool {
+    pub fn shortcut_pressed(&self, sources: &[Source], key_events: &HashSet<String>) -> bool {
         sources
             .iter()
             .any(|source| key_pressed(source, key_events) || self.gamepads.any_active(source))
@@ -145,7 +164,7 @@ impl DesktopInput {
         controls: &Controls,
         shortcuts: &Shortcuts,
         port: usize,
-        key_events: &HashSet<egui::Key>,
+        key_events: &HashSet<String>,
     ) -> Pad {
         let Some(player) = controls.player(port) else {
             return Pad::default();
@@ -287,10 +306,20 @@ mod tests {
     /// The arrow triggers the dpad with both spellings `settings.json` can have.
     #[test]
     fn the_arrow_triggers_the_mapping_in_both_spellings() {
-        let pressed = HashSet::from([egui::Key::ArrowUp]);
+        let pressed = HashSet::from([canonical_key_name("ArrowUp")]);
         assert!(key_pressed(&Source::key("ArrowUp"), &pressed), "the factory one");
         assert!(key_pressed(&Source::key("Up"), &pressed), "the captured one");
         assert!(!key_pressed(&Source::key("ArrowDown"), &pressed));
         assert!(!key_pressed(&Source::button("DPadUp"), &pressed), "a button is not a key");
+    }
+
+    /// A non-egui layout key such as cedilla on an ABNT2 keyboard maps by its lowercase
+    /// character, with or without Shift.
+    #[test]
+    fn a_layout_character_maps_by_its_lowercase_character() {
+        let pressed = HashSet::from([canonical_key_name("ç")]);
+        assert!(key_pressed(&Source::key("ç"), &pressed));
+        assert!(key_pressed(&Source::key("Ç"), &pressed));
+        assert!(!key_pressed(&Source::key("C"), &pressed));
     }
 }

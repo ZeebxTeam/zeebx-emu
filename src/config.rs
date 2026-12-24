@@ -93,6 +93,9 @@ pub struct ZWheel {
     /// The sliding transition on every screen change.
     #[serde(rename = "transicoes_sempre")]
     pub always_transitions: bool,
+    /// Open the Z-Wheel at startup instead of the emulator library.
+    #[serde(rename = "abrir_ao_iniciar")]
+    pub start_in_z_wheel: bool,
 }
 
 impl Default for ZWheel {
@@ -100,6 +103,7 @@ impl Default for ZWheel {
         Self {
             end_of_life: true,
             always_transitions: true,
+            start_in_z_wheel: false,
         }
     }
 }
