@@ -4,6 +4,7 @@
 //! `Saves`, `Notices`, `Theme`), the shared OpenGL context glue, the `image://zeebx/…` provider
 //! and [`launch`] to bootstrap any Qt Quick frontend cleanly with the right destruction order.
 
+pub mod achievements;
 pub mod bridge;
 pub mod dialogs;
 pub mod emu_core;
