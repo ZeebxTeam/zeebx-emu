@@ -91,8 +91,10 @@ cheia a qualquer momento. A ampliação padrão é caber na janela: numa janela 
 inteiro deixava uma moldura larga à toa.
 
 Na aba de controles, uma porta com Boomerang troca o desenho do controle pela prévia do Boomerang
-girando com o Wii Remote, o botão de calibrar e a opção do aviso de calibração no jogo — ver o
-[20](20-boomerang-e-wii-remote.md).
+(2D de direção mais um sólido 3D orientado pelo sensor), o botão de calibrar, o controle de ganho
+de movimento e a opção do aviso de calibração no jogo — ver o
+[20](20-boomerang-e-wii-remote.md). O ganho vale só para X e Y, em percentual: 100% é a escala
+fisicamente correta e Z fica intacto, porque os jogos leem Z como a intensidade da gravidade.
 
 ## Idiomas
 
@@ -110,8 +112,10 @@ aparece em inglês no meio do português.**
 
 | | |
 |---|---|
-| `assets/controller.png` | a arte — só precisa ser bonita |
-| `assets/controller-map.svg` | o mapa: um SVG invisível do mesmo tamanho, em que o `id` de cada forma é o nome de um botão |
+| `assets/controller.png` | a arte do Z-Pad — só precisa ser bonita |
+| `assets/controller-map.svg` | o mapa do Z-Pad: um SVG invisível do mesmo tamanho, em que o `id` de cada forma é o nome de um botão |
+| `assets/dragon.png` | a arte do Dragon no mesmo palco comum |
+| `assets/dragon-map.svg` | o mapa do Dragon, com o leiaute dele no mesmo palco |
 
 Separar as duas permite redesenhar o controle sem tocar em código, e poupa a arte de ter que
 carregar um `id` em cada traço. Botão que a arte não desenha simplesmente não tem forma no mapa:

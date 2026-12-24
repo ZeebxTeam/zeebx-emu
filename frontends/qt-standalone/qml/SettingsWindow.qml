@@ -725,18 +725,63 @@ ApplicationWindow {
                                 keyId: "movimento.aviso_de_calibracao"
                                 label: "calibration.toast.setting"
                             }
-                            Item {
+                            CheckBox {
                                 Layout.alignment: Qt.AlignHCenter
-                                Layout.preferredWidth: 360
-                                Layout.preferredHeight: 324
+                                focusPolicy: Qt.NoFocus
+                                text: window.tr("controls.boomerang.real_mode")
+                                checked: window.dependsOn([controlsTab.tick], cfg.realBoomerangMode())
+                                enabled: window.dependsOn([controlsTab.tick],
+                                                          cfg.realBoomerangAvailable() || cfg.realBoomerangMode())
+                                onToggled: cfg.setRealBoomerangMode(checked)
+                            }
+                            Hint {
+                                Layout.fillWidth: true
+                                visible: window.dependsOn([controlsTab.tick],
+                                                          !cfg.realBoomerangAvailable() && !cfg.realBoomerangMode())
+                                horizontalAlignment: Text.AlignHCenter
+                                text: window.tr("controls.boomerang.real_mode_missing")
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                visible: window.dependsOn([controlsTab.tick], controls.isOn && controls.deviceKind === 2)
 
-                                Image {
-                                    anchors.centerIn: parent
-                                    width: 360
-                                    fillMode: Image.PreserveAspectFit
-                                    source: "qrc:/zeebx/boomerang.png"
-                                    rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
-                                    smooth: true
+                                Slider {
+                                    Layout.preferredWidth: 220
+                                    from: 25
+                                    to: 200
+                                    stepSize: 25
+                                    value: window.dependsOn([controlsTab.tick], cfg.motionGainPercent())
+                                    onMoved: cfg.setMotionGainPercent(Math.round(value))
+                                }
+                                Label {
+                                    text: window.tr("controls.boomerang.gain").replace("{n}", Math.round(cfg.motionGainPercent()))
+                                }
+                            }
+                            RowLayout {
+                                Layout.alignment: Qt.AlignHCenter
+                                spacing: 12
+
+                                // The 2D steering view (face-on): its rotation follows the wheel.
+                                Item {
+                                    Layout.preferredWidth: 180
+                                    Layout.preferredHeight: 162
+
+                                    Image {
+                                        anchors.centerIn: parent
+                                        width: 180
+                                        fillMode: Image.PreserveAspectFit
+                                        source: "qrc:/zeebx/boomerang.png"
+                                        rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
+                                        smooth: true
+                                    }
+                                }
+                                // The 3D solid: face up it lies flat on the table.
+                                Boomerang3D {
+                                    Layout.preferredWidth: 260
+                                    Layout.preferredHeight: 234
+                                    ax: window.dependsOn([controlsTab.tick], cfg.motionX())
+                                    ay: window.dependsOn([controlsTab.tick], cfg.motionY())
+                                    az: window.dependsOn([controlsTab.tick], cfg.motionZ())
                                 }
                             }
                             Label {
@@ -823,9 +868,10 @@ ApplicationWindow {
                             id: drawing
 
                             readonly property real ratio: cfg.artAspectRatio()
-                            // At most 500 wide and 210 high, as in egui: the window also needs room
-                            // for the list of buttons.
-                            readonly property real boxWidth: Math.min(Math.min(parent.width, 500), 210 * ratio)
+                            // At most 500 wide and 230 high: the shared 1425×1117 stage is taller
+                            // than the old Z-Pad sheet, so 210 would shrink both drawings; the
+                            // settings tab scrolls when the window needs the room for the buttons.
+                            readonly property real boxWidth: Math.min(Math.min(parent.width, 500), 230 * ratio)
                             property string underPointer: ""
 
                             Layout.fillWidth: true
@@ -841,7 +887,7 @@ ApplicationWindow {
 
                                 Image {
                                     anchors.fill: parent
-                                    source: "image://zeebx/controle/base"
+                                    source: "image://zeebx/controle/base/" + controls.deviceKind
                                     smooth: true
                                 }
 
@@ -867,6 +913,7 @@ ApplicationWindow {
                                         // the capture orange, pulsing on the interface's clock.
                                         source: "image://zeebx/controle/parte/" + index + "/"
                                                 + (waiting ? "ffa028ff" : lit ? "2fd68ab4" : "6c9cff50")
+                                                + "/" + controls.deviceKind
                                         opacity: waiting ? (100 + 110 * (0.5 + 0.5 * Math.sin(controlsTab.tick * 0.2))) / 255 : 1
                                     }
                                 }

@@ -91,8 +91,25 @@ montar o pacote, para o jogo chegar à aceleração entregue.
 
 O CNK manda segurar o Boomerang deitado, com as duas mãos e a face para o jogador, girando como
 volante. **O comprimento do Boomerang é o X dele; o do Wii Remote é o Y.** O Wii Remote seguro de
-lado (direcional à esquerda) entra no referencial do Boomerang como `[y, x, z]`. O sentido do X foi
-acertado na mão: com o sinal oposto, virar para a direita levava o kart para a esquerda.
+lado (direcional à esquerda) entra no referencial do Boomerang como `[kernel_y, -kernel_x,
+kernel_z]`: o `Y` do kernel é o eixo comprido, o `X` a largura e o `Z` a normal da face. O sinal do
+X é o medido, de um Wii Remote real na pegada horizontal de NES (direcional à esquerda, pulseira à
+direita); o sentido da direção com o Wii Remote num jogo ainda não foi conferido. O helper vive em
+`src/ui/host_input.rs` (`MotionFrame`, `to_boomerang`).
+
+Todo mapeamento medido é rotação, não espelho: o determinante é `+1`, e trocar dois eixos sem
+negativar um espelharia esquerda/direita. DS3/DS4/DualSense da Sony medem a normal da face no `Y` e
+a largura no plano no `Z`; entram no referencial do Boomerang como `[x, -z, y]`. Pads da Nintendo
+medem o comprimento do Pro Controller no `Y`, com o sinal do X oposto ao do Wii Remote
+(`[-y, x, z]`). Famílias não medidas passam direto até alguém medir.
+
+| Origem | 1 g medido | Viés | Eixos do kernel para Boomerang |
+|---|---|---|---|
+| DualShock 4 | `8192` | pequeno | `[x, -z, y]` |
+| DualShock 3 (USB) | `112,3` (resolução do kernel `113`, fuzz 4) | `(-12,3, +2,9, +3,2)` | `[x, -z, y]` |
+| Wii Remote | `95,7` (nominal 100) | `(-34,9, -33,6, -25,9)` | `[kernel_y, -kernel_x, kernel_z]` |
+| Receptor Boomerang real | `45,3` | centrado pelo driver | identidade |
+
 
 ## 5. O Wii Remote
 
@@ -109,11 +126,12 @@ para o primeiro Boomerang, com os botões somados pelo mapeamento típico.
 
 ### Calibração nas configurações
 
-"Calibrar" junta meio segundo de leituras paradas e grava o desvio e a escala em milésimos de g
-(`CalibracaoDeMovimento`), para o repouso de face para cima virar `[0, 0, 1]`. Ela **recusa** leitura
-que não esteja de face para cima e não corrige desvio maior que 0,25 g — e uma gravada fora disso
-é ignorada. Calibrado de lado, o desvio era de 1 g: o CNK via a gravidade dobrada (Z = 249) e nunca
-saía da tela de calibração. Os jogos continuam fazendo a calibração deles por cima desta.
+"Calibrar" junta meio segundo de leituras paradas e grava o **viés** em milésimos de g
+(`CalibracaoDeMovimento`), para o repouso de face para cima virar `[0, 0, 1]`. A resolução do driver
+já entrega o sensor em g, então a calibração trata a intensidade como 1 g e corrige só o desvio. Ela
+**recusa** leitura que não esteja de face para cima (Z < 0,5 g) ou de cabeça para baixo (Z > 1,5 g),
+e aceita viés por eixo até 600 mg: sensores reais passam de 250 mg, e uma calibração tirada de lado
+continuaria recusada. Os jogos continuam fazendo a calibração deles por cima desta.
 
 ### O aviso de calibração
 
@@ -145,8 +163,7 @@ iguais. Os controles se seguram na pegada normal, que já é a de volante. O `hi
 comprimento do Pro Controller no Y, como o Wii Remote: com os eixos passando direto, o controle em
 pé, de frente para o jogador, girava a prévia noventa graus para a direita. Os controles da
 Nintendo (VID `057e`) trocam X e Y, e com o sentido do X oposto ao do Wii Remote (`[-y, x, z]`):
-com o Y passando como veio, virar para a esquerda levava o kart para a direita. Os outros passam
-direto até alguém medir.
+com o Y passando como veio, virar para a esquerda levava o kart para a direita. As outras famílias passam direto até alguém medir.
 
 **O nó do sensor costuma vir sem permissão.** O udev dá acesso ao usuário da sessão (`uaccess`) ao
 que marca como joystick, e o sensor é marcado como acelerômetro: aqui o `event23` do Pro
@@ -180,7 +197,42 @@ controle escolhido.
 ## 7. Ferramentas
 
 - `zeebx wiimote [--seconds=N]` mostra o controle ao vivo.
-- `zeebx controles` lista o sensor de cada controle, com a aceleração ou o aviso de permissão.
+- `zeebx boomerang [--seconds=N]` mostra o receptor Boomerang real ao vivo.
+- `zeebx controles` lista o sensor de cada controle, com a aceleração ou o aviso de permissão, e
+  uma linha de diagnóstico de movimento por porta: frame, g do driver/bruto/mapeado, viés, escala,
+  ganho e estado do sensor.
 - `zeebx sessao <zip> --boomerang` põe um Boomerang na porta 1; `--movimento=ms:x:y:z,...` diz a
-  aceleração a partir de cada instante, em g; `--wiimote` usa o Wii Remote conectado.
+  aceleração a partir de cada instante, em g; `--wiimote` usa o Wii Remote conectado;
+  `--real-boomerang` usa o receptor real.
 - `zeebx run <zip> --portas=boomerang` para rastrear o `IHID` com `--trace=HID`.
+
+## 8. O receptor real
+
+O receptor Freescale/TecToy (`15a2:0003`) é um dispositivo HID com relatório de entrada de 10
+bytes. Ao ser aberto pela primeira vez, fica silencioso até o envio do relatório de ativação de
+saída da console, de 7 bytes: `00 78 00 03 00 00 00` (os valores `Rumble(0x300, 0x7800)` dos
+jogos, em little-endian). O descritor não tem relatórios numerados e o receptor não tem endpoint
+OUT, então o fallback de `hidraw` do Linux trata o primeiro byte de uma escrita como número de
+relatório; a escrita precisa ter 8 bytes com um zero à frente: `00 00 78 00 03 00 00 00`. Mandar os
+7 bytes direto faz o kernel emitir `SET_REPORT` com número de relatório `0x78`, e o receptor não
+responde.
+
+Depois da ativação, os bytes 0–2 são o acelerômetro X/Y/Z (centro `0x80`, cerca de 45,3 unidades
+brutas por g), o byte 3 é o byte de botões invertido, os bytes 4–6 são metadados de jogador/tipo e
+o contador, e os bytes 8–9 são o hat e os 12 botões HID genéricos. O X/Y/Z do Boomerang real já está
+no referencial do Boomerang do emulador (X = comprimento, Z = normal da face), então passa direto;
+os botões mapeiam para `Boomerang1`, `Boomerang2`, `BoomerangHome` e o direcional. Na tela de
+controles o receptor aparece como `Real Boomerang 1`. A visualização 2D de direção gira no sentido
+horário à direita (o sinal antigo era invertido) e, ao lado, `Boomerang3D.qml` desenha um sólido 3D
+extrudado da mesma silhueta, com a textura na face superior. O vetor de gravidade o orienta: deitado
+com a face para cima sobre a mesa, aparece deitado; segurado como volante, levanta e inclina com o
+movimento real. Numa porta cujo dispositivo da console é `Boomerang`, a caixa `Real Boomerang mode`
+escolhe o primeiro receptor (preferindo um legível) e desmarcá-la devolve a porta só ao teclado;
+escolher `Real Boomerang 1` na lista de controles faz o mesmo.
+
+O nó hidraw normalmente é `0600 root:root`. A ação "Liberar o sensor" grava tanto a regra evdev do
+acelerômetro quanto a regra hidraw de `15a2:0003`; até aplicá-la, `PortSensor::describe` e
+`zeebx controles` mostram o aviso de permissão e a regra. A caixa `Real Boomerang mode` fica
+habilitada sempre que um receptor é detectado, inclusive um cujo hidraw não tem permissão: marcar
+mostra o aviso e a ação de liberar, então um receptor ilegível não esconde mais o caminho para
+corrigir a permissão.

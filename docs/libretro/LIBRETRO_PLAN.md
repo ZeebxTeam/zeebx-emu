@@ -398,6 +398,36 @@ A controller/Wii Remote connected to the host will only provide motion if the **
 frontend** exposes it through this interface. This has to be tested in RetroArch per platform; it
 is not right to promise universal Wii Remote support just because the Linux standalone reads it.
 
+### Implemented sensor path (issue #60)
+
+The core negotiates `RETRO_ENVIRONMENT_GET_SENSOR_INTERFACE (25 | RETRO_ENVIRONMENT_EXPERIMENTAL)`
+in `retro_load_game()`, stores the frontend's `set_sensor_state`/`get_sensor_input` callbacks, and
+calls `set_sensor_state(port, RETRO_SENSOR_ACCELEROMETER_ENABLE, 100)` for every port configured as
+`Device::Boomerang` (also when `retro_set_controller_port_device()` changes a port to Boomerang).
+Leaving the Boomerang device, `retro_unload_game()` and `retro_deinit()` call
+`RETRO_SENSOR_ACCELEROMETER_DISABLE` for each enabled port.
+
+Each `retro_run()` reads `RETRO_SENSOR_ACCELEROMETER_X/Y/Z` for enabled Boomerang ports and calls
+`Session::set_port_motion(port, acceleration)` before running the guest. The adapter keeps the last
+valid sample when the frontend returns a zero/non-finite/implausible reading, and defaults to
+`[0, 0, 1]` at rest. Calibration and gain are read per port from
+`<save-dir>/zeebx/input.json` using the desktop `Controls` JSON schema (`players[].calibracao_movimento`,
+`ganho_movimento`); the default file is written at load when absent.
+
+**No double rotation.** The Libretro convention (`[0, 0, 1]` at rest face up) matches the
+Boomerang's canonical frame, so the adapter passes it through unchanged (apart from per-port
+calibration/gain). `Machine::boomerang_packet` already applies the inverse 20° protocol rotation
+(`0.94`/`0.342`) once; the packet bytes the guest reads carry that single rotation. The desktop
+per-vendor orientation table is not used by the Libretro path.
+
+The log says explicitly when motion is unavailable: a missing interface logs `the frontend offers
+no sensor interface; Boomerang motion will stay at rest` at load, and enabling logs
+`accelerometer enabled at 100 Hz` on success or `the frontend refused to enable the accelerometer`
+when `set_sensor_state` returns false. Tests use the fake frontend in
+`frontends/libretro/src/lib.rs` (`ZEEBX_CORE_SYSTEM`/`ZEEBX_CORE_ROM` for the end-to-end case) to
+cover enable/disable, per-frame feeding, unavailable/refused sensors, `input.json` calibration,
+packet bytes from a known tilt and the single-rotation check.
+
 As a portable fallback, offer a real per-port option only after the MVP:
 
 ```text

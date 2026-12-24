@@ -167,6 +167,13 @@ impl Default for Device {
     }
 }
 
+/// The mapping's name of the real Dragon on Linux. The settings file stores this string as the
+/// host controller's `device`.
+pub const DRAGON_DEVICE_NAME: &str = "Zeebo Dragon (1eaa:0135)";
+
+/// The system name gilrs used for the Dragon before the SDL mapping above renamed it.
+pub const DRAGON_LEGACY_DEVICE_NAME: &str = "My Power Usb Game Pad";
+
 /// One player's mapping.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -210,6 +217,15 @@ pub struct Player {
     #[serde(default)]
     #[serde(rename = "calibracao_movimento")]
     pub motion_calibration: MotionCalibration,
+    /// How much the calibrated Boomerang tilt is scaled before it reaches the game, in percent.
+    ///
+    /// `100` is the physically correct scale: a Boomerang lying on the table is `1 g`. A smaller
+    /// value makes large physical tilts produce smaller in-game tilts; a larger one increases
+    /// the in-game range. **It applies to X and Y only**: the games use Z as the gravity
+    /// magnitude, and changing it there would move the calibration out of its accepted range.
+    #[serde(default = "default_motion_gain_percent")]
+    #[serde(rename = "ganho_movimento")]
+    pub motion_gain_percent: u16,
     /// How this player's turbo key works. The key lives in `buttons`, under the name
     /// [`crate::speed::turbo::TURBO_BUTTON`]. See [`crate::speed::turbo`].
     #[serde(default)]
@@ -222,6 +238,10 @@ pub struct Player {
 
 fn default_analog_modifier_percent() -> u8 {
     50
+}
+
+fn default_motion_gain_percent() -> u16 {
+    100
 }
 
 fn default_turbo_button() -> String {
@@ -238,6 +258,11 @@ pub struct MotionCalibration {
     /// How much the sensor measures for 1 g, in mg.
     #[serde(rename = "escala_mg")]
     pub scale_mg: i32,
+    /// Marker of the real Boomerang unit correction: `45_300` for a calibration taken after
+    /// `parse_report` switched to 45.3 counts/g; zero is an older save (60 units/g), converted
+    /// when applied to the real receiver. Other sensors ignore this field.
+    #[serde(default)]
+    pub units_per_g_mg: i32,
 }
 
 impl Default for MotionCalibration {
@@ -245,32 +270,49 @@ impl Default for MotionCalibration {
         Self {
             zero_mg: [0; 3],
             scale_mg: 1000,
+            units_per_g_mg: 0,
         }
     }
 }
 
 impl MotionCalibration {
-    /// The largest per-axis offset a calibration can correct, in mg. A controller accelerometer
-    /// is off by a few tens of mg; an offset of 1 g is the controller calibrated on its side.
-    const MAX_DEVIATION_MG: i32 = 250;
+    /// The largest per-axis offset a calibration can correct, in mg.
+    ///
+    /// A real sensor is not centered on 0 mg: the Wii Remote, for instance, reads face up as
+    /// `[-390, -320, +700] mg` on its own axes. A calibration on its side would carry a 1 g
+    /// offset; 600 mg still keeps that out of the accepted band while letting a real bias in.
+    const MAX_DEVIATION_MG: i32 = 600;
+
+    /// The face-up check: below this the sensor is lying on its side, above this it is upside
+    /// down. A real face-up reading is near `+1 g`, with some bias.
+    const MIN_FACE_UP_Z: f32 = 0.5;
+    const MAX_FACE_UP_Z: f32 = 1.5;
 
     /// The calibration that takes the average `stopped` — read with the controller motionless
     /// and face up — to `[0, 0, 1]`. `None` when the reading is not that of a face-up controller:
     /// calibrating like that saves a 1 g offset, and every game starts seeing doubled gravity.
+    ///
+    /// The input is already normalized to g by the driver's resolution, so the scale is 1 g and
+    /// only the bias is stored. The old `scale_mg` field stays for saves from before this model.
     pub fn from_rest(stopped: [f32; 3]) -> Option<Self> {
-        let scale = stopped.iter().map(|v| v * v).sum::<f32>().sqrt().max(0.1);
-        let zero = [stopped[0], stopped[1], stopped[2] - scale];
+        let zero = [stopped[0], stopped[1], stopped[2] - 1.0];
         let calibration = Self {
             zero_mg: zero.map(|v| (v * 1000.0).round() as i32),
-            scale_mg: (scale * 1000.0).round() as i32,
+            scale_mg: 1000,
+            units_per_g_mg: crate::input::real_boomerang::UNITS_PER_G_MG,
         };
-        (stopped[2] > 0.0 && calibration.is_plausible()).then_some(calibration)
+        (stopped[2] >= Self::MIN_FACE_UP_Z
+            && stopped[2] <= Self::MAX_FACE_UP_Z
+            && calibration.is_plausible())
+        .then_some(calibration)
     }
 
     /// Whether the calibration only corrects what a sensor gets wrong. One saved on its side,
     /// from before this check existed, does not count.
     pub fn is_plausible(&self) -> bool {
-        self.zero_mg.iter().all(|d| d.abs() <= Self::MAX_DEVIATION_MG)
+        self.zero_mg
+            .iter()
+            .all(|d| d.abs() <= Self::MAX_DEVIATION_MG)
             && (500..=2000).contains(&self.scale_mg)
     }
 
@@ -335,6 +377,7 @@ impl Default for Player {
             axis_keys: BTreeMap::new(),
             analog_modifier_percent: default_analog_modifier_percent(),
             motion_calibration: MotionCalibration::default(),
+            motion_gain_percent: default_motion_gain_percent(),
             turbo: TurboMode::Off,
             turbo_button: default_turbo_button(),
         }
@@ -350,6 +393,11 @@ impl Player {
             // its typical mapping comes along, and is changed on screen like any other.
             Some(name) if crate::input::wiimote::Wiimotes::index_of_name(&name).is_some() => {
                 Self::with_wiimote(name)
+            }
+            Some(name)
+                if crate::input::real_boomerang::RealBoomerangs::index_of_name(&name).is_some() =>
+            {
+                Self::with_real_boomerang(name)
             }
             Some(name) => Self::with_gamepad(name),
             None => Self::default(),
@@ -458,6 +506,29 @@ impl Player {
             ("back", "WiiHome"),
         ];
         for (button, source) in wiimote {
+            self.bind(button, Source::button(source));
+        }
+    }
+
+    /// The real Boomerang's typical mapping, added to the keyboard.
+    pub fn with_real_boomerang(device: String) -> Self {
+        let mut player = Self::default();
+        player.add_real_boomerang_buttons();
+        player.device = Some(device);
+        player
+    }
+
+    fn add_real_boomerang_buttons(&mut self) {
+        let boomerang: [(&str, &str); 7] = [
+            ("up", "BoomerangUp"),
+            ("down", "BoomerangDown"),
+            ("left", "BoomerangLeft"),
+            ("right", "BoomerangRight"),
+            ("b1", "Boomerang1"),
+            ("b2", "Boomerang2"),
+            ("back", "BoomerangHome"),
+        ];
+        for (button, source) in boomerang {
             self.bind(button, Source::button(source));
         }
     }
@@ -583,6 +654,23 @@ impl Player {
         self.buttons.get(button).map(Vec::as_slice).unwrap_or(&[])
     }
 
+    /// The gain the port's Boomerang tilt is scaled by, as a multiplier.
+    ///
+    /// The stored percent is clamped to the values the interface offers; a hand-edited
+    /// `settings.json` cannot turn a `0` into a dead sensor or a `9999` into a saturation wall.
+    pub fn motion_gain(&self) -> f32 {
+        self.motion_gain_percent.clamp(25, 200) as f32 / 100.0
+    }
+
+    /// Applies the per-port gain to the Boomerang's X and Y axes.
+    ///
+    /// Z stays untouched: the games use it as the gravity magnitude, and scaling it would move
+    /// the game's calibration out of its accepted range.
+    pub fn apply_motion_gain(&self, motion: [f32; 3]) -> [f32; 3] {
+        let gain = self.motion_gain();
+        [motion[0] * gain, motion[1] * gain, motion[2]]
+    }
+
     /// Binds `source` to `button`, without repeating what is already there.
     pub fn bind(&mut self, button: &str, source: Source) {
         let sources = self.buttons.entry(button.to_string()).or_default();
@@ -645,7 +733,11 @@ impl Player {
 
     /// Binds `source` to one direction of `axis`, without repeating what is already there.
     pub fn bind_axis_key(&mut self, axis: &str, positive: bool, source: Source) {
-        let sources = self.axis_keys.entry(axis.to_string()).or_default().sources_mut(positive);
+        let sources = self
+            .axis_keys
+            .entry(axis.to_string())
+            .or_default()
+            .sources_mut(positive);
         if !sources.contains(&source) {
             sources.push(source);
         }
@@ -833,6 +925,12 @@ impl Player {
         if self.device_kind == Device::Keyboard && self.device.is_some() {
             self.device_kind = Device::Controller;
         }
+        // The Dragon's SDL mapping gives it a clearer name than the system's generic one. A
+        // settings file saved with the old system name keeps working; the Boomerang's own
+        // selection is never touched here.
+        if self.device.as_deref() == Some(DRAGON_LEGACY_DEVICE_NAME) {
+            self.device = Some(DRAGON_DEVICE_NAME.to_string());
+        }
     }
 
     /// Whoever chose a Wii Remote before it was mappable keeps its buttons.
@@ -840,13 +938,14 @@ impl Player {
     /// The Wii Remote's buttons were added on their own to the port's keyboard ones, and the saved
     /// mapping had none. Without this, the update would leave the controller mute.
     fn migrate_wiimote_buttons(&mut self) {
-        let wiimote = self
-            .device
-            .as_deref()
-            .is_some_and(|device_name| crate::input::wiimote::Wiimotes::index_of_name(device_name).is_some());
-        let has_wiimote_button = self.buttons.values().flatten().any(|source| {
-            matches!(source, Source::Button { name } if name.starts_with("Wii"))
+        let wiimote = self.device.as_deref().is_some_and(|device_name| {
+            crate::input::wiimote::Wiimotes::index_of_name(device_name).is_some()
         });
+        let has_wiimote_button = self
+            .buttons
+            .values()
+            .flatten()
+            .any(|source| matches!(source, Source::Button { name } if name.starts_with("Wii")));
         if wiimote && !has_wiimote_button {
             self.add_wiimote_buttons();
         }
@@ -895,7 +994,10 @@ mod tests {
         assert_eq!(boomerang.device_kind, Device::Boomerang);
 
         boomerang.switch_controller(None);
-        assert_eq!(boomerang.device, None, "without a controller, back to the plain keyboard");
+        assert_eq!(
+            boomerang.device, None,
+            "without a controller, back to the plain keyboard"
+        );
         assert!(boomerang.enabled);
     }
 
@@ -903,7 +1005,42 @@ mod tests {
     fn calibration_maps_rest_to_one_g_up() {
         let calibration = MotionCalibration::from_rest([0.02, -0.05, 1.14]).unwrap();
         let [x, y, z] = calibration.apply([0.02, -0.05, 1.14]);
+        assert!(
+            x.abs() < 0.01 && y.abs() < 0.01 && (z - 1.0).abs() < 0.01,
+            "{x} {y} {z}"
+        );
+    }
+
+    /// A sensor with a large bias still calibrates: the Wii Remote reads face up as
+    /// `[-390, -320, +700] mg` on its own axes.
+    #[test]
+    fn motion_gain_scales_xy_only() {
+        let mut player = Player::default();
+        assert_eq!(player.motion_gain(), 1.0, "the default is the real scale");
+        player.motion_gain_percent = 50;
+        assert_eq!(player.apply_motion_gain([0.6, -0.4, 1.0]), [0.3, -0.2, 1.0]);
+        player.motion_gain_percent = 200;
+        assert_eq!(player.apply_motion_gain([0.6, -0.4, 1.0]), [1.2, -0.8, 1.0]);
+        // A hand-edited settings.json cannot make the sensor dead or blow past the packet range.
+        player.motion_gain_percent = 0;
+        assert_eq!(player.motion_gain(), 0.25);
+        player.motion_gain_percent = 9999;
+        assert_eq!(player.motion_gain(), 2.0);
+    }
+
+    #[test]
+    fn a_biased_sensor_still_calibrates() {
+        let raw = [-0.39, -0.32, 0.70];
+        let calibration = MotionCalibration::from_rest(raw).unwrap();
+        let [x, y, z] = calibration.apply(raw);
         assert!(x.abs() < 0.01 && y.abs() < 0.01 && (z - 1.0).abs() < 0.01, "{x} {y} {z}");
+    }
+
+    /// Upside-down is not face-up either: it would store a 2 g offset and every game would start
+    /// seeing doubled gravity in the opposite direction.
+    #[test]
+    fn an_upside_down_calibration_is_not_valid() {
+        assert!(MotionCalibration::from_rest([0.1, 0.2, -1.1]).is_none());
     }
 
     /// Calibrated on its side, the offset would be 1 g: refused, and one saved that way is
@@ -914,6 +1051,7 @@ mod tests {
         let saved = MotionCalibration {
             zero_mg: [-1002, 5, -906],
             scale_mg: 1007,
+            ..Default::default()
         };
         assert_eq!(saved.apply([0.0, 0.0, 1.13]), [0.0, 0.0, 1.13]);
     }
@@ -1033,10 +1171,18 @@ mod tests {
             origins.retain(|origin| !matches!(origin, Source::Button { .. }));
             origins.push(source);
         }
-        assert_eq!(old.button_sources("b2"), [Source::button("East")], "the starting point");
+        assert_eq!(
+            old.button_sources("b2"),
+            [Source::button("East")],
+            "the starting point"
+        );
 
         old.migrate_action_buttons();
-        assert_eq!(old.button_sources("b2"), [Source::button("West")], "east leaves b2");
+        assert_eq!(
+            old.button_sources("b2"),
+            [Source::button("West")],
+            "east leaves b2"
+        );
         assert_eq!(old.button_sources("b3"), [Source::button("North")]);
         assert_eq!(old.button_sources("b4"), [Source::button("East")]);
         assert_eq!(old.button_sources("b1"), [Source::button("South")]);
@@ -1063,7 +1209,6 @@ mod tests {
         assert!(!create.sources("b2").contains(&Source::button("East")));
         assert!(create.sources("b4").contains(&Source::button("East")));
     }
-
 
     /// The request of issue #39, on the standalone side: it is the setting the user turns on in
     /// the screen.
@@ -1296,6 +1441,17 @@ mod tests {
     }
 
     #[test]
+    fn the_real_boomerang_is_a_mappable_controller() {
+        let name = crate::input::real_boomerang::RealBoomerangs::name(0);
+        let player = Player::default_for_controller(Some(name.clone()));
+        assert_eq!(player.device.as_deref(), Some(name.as_str()));
+        assert!(player.buttons["b1"].contains(&Source::button("Boomerang1")));
+        assert!(player.buttons["b2"].contains(&Source::button("Boomerang2")));
+        assert!(player.buttons["back"].contains(&Source::button("BoomerangHome")));
+        assert!(player.buttons["up"].contains(&Source::button("BoomerangUp")));
+    }
+
+    #[test]
     fn whoever_already_had_a_wii_remote_keeps_its_buttons() {
         // Before, the buttons were added on their own and the saved mapping only had the keyboard.
         let mut controls = Controls {
@@ -1312,7 +1468,9 @@ mod tests {
             ..Player::default()
         };
         mapped.bind("b1", Source::button("WiiB"));
-        let mut controls = Controls { players: vec![mapped] };
+        let mut controls = Controls {
+            players: vec![mapped],
+        };
         controls.adopt();
         assert!(!controls.players[0].buttons["up"].contains(&Source::button("WiiUp")));
     }
@@ -1341,10 +1499,19 @@ mod tests {
     #[test]
     fn a_key_pushes_the_stick_all_the_way() {
         let player = with_stick_keys(Player::default());
-        assert_eq!(player.pad(held(&["L"]), |_| None).axes[0], input::AXIS_RANGE);
-        assert_eq!(player.pad(held(&["J"]), |_| None).axes[0], -input::AXIS_RANGE);
+        assert_eq!(
+            player.pad(held(&["L"]), |_| None).axes[0],
+            input::AXIS_RANGE
+        );
+        assert_eq!(
+            player.pad(held(&["J"]), |_| None).axes[0],
+            -input::AXIS_RANGE
+        );
         // The keys are bound in the console's terms: up is the negative `Y`, as on the device.
-        assert_eq!(player.pad(held(&["I"]), |_| None).axes[1], -input::AXIS_RANGE);
+        assert_eq!(
+            player.pad(held(&["I"]), |_| None).axes[1],
+            -input::AXIS_RANGE
+        );
         assert_eq!(player.pad(held(&[]), |_| None).axes, [0; 4]);
     }
 
@@ -1355,10 +1522,42 @@ mod tests {
     }
 
     #[test]
+    fn the_old_dragon_device_name_migrates_to_the_mapping_name() {
+        let mut controls = Controls {
+            players: vec![Player::with_gamepad(DRAGON_LEGACY_DEVICE_NAME.into())],
+        };
+        controls.adopt();
+        assert_eq!(
+            controls.players[0].device.as_deref(),
+            Some(DRAGON_DEVICE_NAME)
+        );
+        // A real Boomerang selection is a different device and must stay where it was.
+        let mut boomerang = Controls {
+            players: vec![Player {
+                device: Some("Real Boomerang 1".into()),
+                device_kind: Device::Boomerang,
+                ..Player::default()
+            }],
+        };
+        boomerang.adopt();
+        assert_eq!(
+            boomerang.players[0].device.as_deref(),
+            Some("Real Boomerang 1")
+        );
+        assert_eq!(boomerang.players[0].device_kind, Device::Boomerang);
+    }
+
+    #[test]
     fn the_key_beats_the_stick_and_the_stick_is_back_without_it() {
         let player = with_stick_keys(Player::with_gamepad("Controle".into()));
-        assert_eq!(player.pad(held(&["J"]), left_stick_x(0.5)).axes[0], -input::AXIS_RANGE);
-        assert_eq!(player.pad(held(&[]), left_stick_x(0.5)).axes[0], input::AXIS_RANGE / 2);
+        assert_eq!(
+            player.pad(held(&["J"]), left_stick_x(0.5)).axes[0],
+            -input::AXIS_RANGE
+        );
+        assert_eq!(
+            player.pad(held(&[]), left_stick_x(0.5)).axes[0],
+            input::AXIS_RANGE / 2
+        );
     }
 
     /// Both directions at once is a stick at rest — and it says so over the real stick, because
@@ -1386,8 +1585,14 @@ mod tests {
     fn the_modifier_shortens_the_keys_and_not_the_stick() {
         let mut player = with_stick_keys(Player::with_gamepad("Controle".into()));
         player.bind(ANALOG_MODIFIER, Source::key("B"));
-        assert_eq!(player.pad(held(&["L", "B"]), |_| None).axes[0], input::AXIS_RANGE / 2);
-        assert_eq!(player.pad(held(&["B"]), left_stick_x(0.5)).axes[0], input::AXIS_RANGE / 2);
+        assert_eq!(
+            player.pad(held(&["L", "B"]), |_| None).axes[0],
+            input::AXIS_RANGE / 2
+        );
+        assert_eq!(
+            player.pad(held(&["B"]), left_stick_x(0.5)).axes[0],
+            input::AXIS_RANGE / 2
+        );
         let diagonal = player.pad(held(&["L", "I", "B"]), |_| None);
         assert_eq!((diagonal.axes[0], diagonal.axes[1]), (64, -64));
     }
@@ -1397,7 +1602,10 @@ mod tests {
         let mut player = with_stick_keys(Player::default());
         player.bind(ANALOG_MODIFIER, Source::key("B"));
         player.analog_modifier_percent = 25;
-        assert_eq!(player.pad(held(&["L", "B"]), |_| None).axes[0], input::AXIS_RANGE / 4);
+        assert_eq!(
+            player.pad(held(&["L", "B"]), |_| None).axes[0],
+            input::AXIS_RANGE / 4
+        );
     }
 
     #[test]
@@ -1413,8 +1621,14 @@ mod tests {
     fn the_keys_win_over_the_dpad_mirror() {
         let mut player = with_stick_keys(Player::default());
         player.dpad_to_axes = true;
-        assert_eq!(player.pad(held(&["ArrowRight"]), |_| None).axes[0], input::AXIS_RANGE);
-        assert_eq!(player.pad(held(&["ArrowRight", "J"]), |_| None).axes[0], -input::AXIS_RANGE);
+        assert_eq!(
+            player.pad(held(&["ArrowRight"]), |_| None).axes[0],
+            input::AXIS_RANGE
+        );
+        assert_eq!(
+            player.pad(held(&["ArrowRight", "J"]), |_| None).axes[0],
+            -input::AXIS_RANGE
+        );
     }
 
     /// A `settings.json` written before the field existed opens with no axis keys and the
@@ -1441,7 +1655,10 @@ mod tests {
         player.bind_entry("axis:rz-", Source::button("North"));
         player.bind_entry(ANALOG_MODIFIER, Source::key("B"));
         assert_eq!(player.axis_key_sources("x", true), [Source::key("L")]);
-        assert_eq!(player.axis_key_sources("rz", false), [Source::button("North")]);
+        assert_eq!(
+            player.axis_key_sources("rz", false),
+            [Source::button("North")]
+        );
         assert_eq!(player.entry_sources("axis:x+"), [Source::key("L")]);
         assert_eq!(player.entry_sources(ANALOG_MODIFIER), [Source::key("B")]);
         assert!(!player.buttons.contains_key("axis:x+"));

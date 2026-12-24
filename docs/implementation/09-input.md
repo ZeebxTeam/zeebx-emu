@@ -471,6 +471,51 @@ The UIDs and the pairs come from the console's `hid_devices.cfg`, like the rest 
 Z-Pad and Dragon differ only in the VID/PID pair, which the Boomerang Sports games use to choose
 how to handle them.
 
+### The real Dragon on Linux (`1eaa:0135`)
+
+Measured on a physical controller in `/dev/input/event12` (`os_name = "My Power Usb Game Pad"`,
+`Version=0110`, bus 3): the kernel exposes buttons `BTN_JOYSTICK..BTN_BASE6` (288–299), axes
+`ABS_X(0), ABS_Y(1), ABS_Z(2), ABS_RZ(5)` and the hat `ABS_HAT0X/Y` (16/17). The twelve buttons
+are named by position in the raw HID report; the physical capture gave:
+
+| Physical control | Linux evdev | gilrs/SDL token |
+|---|---|---|
+| Button 1 (bottom) | `BTN_JOYSTICK` (288) `b0` | `a` (South) |
+| Button 2 (left) | `BTN_THUMB` (289) `b1` | `x` (West) |
+| Button 3 (top) | `BTN_THUMB2` (290) `b2` | `y` (North) |
+| Button 4 (right) | `BTN_TOP` (291) `b3` | `b` (East) |
+| ZR | `BTN_TOP2` (292) `b4` | `rightshoulder` |
+| ZL | `BTN_BASE` (294) `b6` | `leftshoulder` |
+| HOME | `BTN_BASE4` (297) `b9` | `back` (Select) |
+| Left stick click | `BTN_BASE5` (298) `b10` | `leftstick` |
+| Right stick click | `BTN_BASE6` (299) `b11` | `rightstick` |
+| D-pad | `ABS_HAT0X/Y` | `dpup:h0.1`, `dpdown:h0.4`, `dpleft:h0.8`, `dpright:h0.2` |
+| Left stick | `ABS_X`, `ABS_Y` | `leftx:a0`, `lefty:a1` |
+| Right stick | `ABS_Z`, `ABS_RZ` | `rightx:a2`, `righty:a3` |
+
+`BTN_PINKIE` (293), `BTN_BASE2` (295) and `BTN_BASE3` (296) never fired in the physical test;
+there is no visible START button on this unit. The `gilrs` SDL database has no entry for this
+VID:PID, and its default mapping ignores `0x120–0x12b` buttons and expects the right stick on
+`ABS_RX/RY`, so buttons and right stick stayed mute. `input/gamepads.rs` registers the mapping
+above on `GilrsBuilder` before `build()`. For an already-built binary the same line can be passed
+in `SDL_GAMECONTROLLERCONFIG`; a mapping name that starts with `Zeebo Dragon` and a log line with
+`mapping SdlMappings` prove it took effect. No hidraw, activation report or udev rule is needed
+for the Dragon — that is specific to the Boomerang receiver (`15a2:0003`).
+
+The port must still say the console sees the Dragon (`device_kind = Controller`) and the host
+device must be `Zeebo Dragon (1eaa:0135)`. A settings file that stored the old system name
+`My Power Usb Game Pad` is migrated to the new mapping name on load; a Boomerang selection is not
+controller. `zeebx controls` prints system name, VID:PID and mapping source for each connected
+controller. In the settings window, choosing Z-Pad or Dragon in the port switches the controller
+drawing between `assets/controller.png` and `assets/dragon.png`. Both live on one shared
+`1425×1117` stage: the Dragon is the 100% reference and the Z-Pad is 85.6% of its height
+(scale 0.901, translated by -8.5,-21.3), the least-squares fit of the control centres; the face
+buttons and analog sticks end up close in size, while the Z-Pad D-pad stays about 19% larger.
+Each art has its own map (`assets/controller-map.svg` and `assets/dragon-map.svg`) because their
+layouts differ; the Dragon's right shoulder tab was moved 2 px down in the art to align with the
+left. Not measured yet: Z-Pad (`1a5c:3033`), Windows/macOS backends, two Dragons at once, and
+rumble (the captured device exposes no `EV_FF`).
+
 On the command line: `--ports=dragon,keyboard`. In the interface, each port has its own mapping
 tab. Only the first port starts connected — a configuration file written before ports existed
 stays valid with the controller on port 1, which is what it described.
@@ -535,7 +580,8 @@ look, and that does not fit in a test or in an automated run.
 - `--keys=ms:button[:duration]` moves the **controller**. `--keys=3000:b1,6000:start`.
 - `--key-names=ms:name` delivers AVK **keys**. `--key-names=1000:select,2000:down`.
 - `--boomerang` and `--motion=ms:x:y:z` (in `session`) move a **Boomerang**; `--wiimote` uses
-  the connected Wii Remote. See [20](20-boomerang-and-wii-remote.md).
+  the connected Wii Remote; `--real-boomerang` uses the real Boomerang receiver. See
+  [20](20-boomerang-and-wii-remote.md).
 
 The instant is the game's virtual clock, not the number of loop iterations: an iteration does not
 always last the same. A button stays down if **any** step wants it down now — applying step by

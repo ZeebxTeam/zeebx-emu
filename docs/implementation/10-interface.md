@@ -107,8 +107,11 @@ toggles fullscreen at any time. The default scaling is fit to window: in a maxim
 integer pixels left a wide border for nothing.
 
 In the controls tab, a port with a Boomerang swaps the controller drawing for the Boomerang
-preview rotating with the Wii Remote, the calibrate button and the option for the in-game
-calibration notice — see [20](20-boomerang-and-wii-remote.md).
+preview (2D steering plus a 3D solid oriented by the sensor), the calibrate button, the motion
+gain slider and the option for the in-game calibration notice — see
+[20](20-boomerang-and-wii-remote.md). The gain applies to X and Y only, in percent; 100% is the
+physically correct scale, and Z stays untouched because the games read it as the gravity
+magnitude.
 
 ## Languages
 
@@ -127,8 +130,10 @@ text that shows up in English in the middle of Portuguese.**
 
 | | |
 |---|---|
-| `assets/controller.png` | the art — it only needs to look good |
-| `assets/controller-map.svg` | the map: an invisible SVG of the same size, in which each shape's `id` is a button's name |
+| `assets/controller.png` | the Z-Pad art — it only needs to look good |
+| `assets/controller-map.svg` | the Z-Pad map: an invisible SVG of the same size, in which each shape's `id` is a button's name |
+| `assets/dragon.png` | the Dragon art on the same shared stage |
+| `assets/dragon-map.svg` | the Dragon map, with its own layout on the same stage |
 
 Separating the two lets the controller be redrawn without touching code, and spares the art from
 having to carry an `id` on every stroke. A button the art does not draw simply has no shape in the
@@ -248,4 +253,6 @@ zeebx run game.mod --seconds=6 --trace  # runs without a window and summarizes t
 | `--keys=SCRIPT` | input without a window |
 | `--window` | the old `minifb` window |
 | `zeebx session <zip> --boomerang --motion=ms:x:y:z` | the window session with a scripted Boomerang |
+| `zeebx session <zip> --boomerang --real-boomerang` | the window session fed by the real receiver |
 | `zeebx wiimote` | the live Wii Remote |
+| `zeebx boomerang` | the live real Boomerang receiver |

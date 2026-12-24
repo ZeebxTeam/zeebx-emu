@@ -1,7 +1,8 @@
 //! Zeebx — the command line of the Zeebo / Qualcomm BREW emulator.
 //!
 //! Run, measure and inspect a game without the interface: `run`, `session`, `bench`, `info`,
-//! `controls` and `wiimote`. The interface is `zeebx-qt`, in `frontends/qt-standalone`.
+//! `controls`, `wiimote` and `boomerang`. The interface is `zeebx-qt`, in
+//! `frontends/qt-standalone`.
 
 // The binary consumes the engine as a library: nothing here redeclares modules, and `desktop`
 // decides which of them go into the build.
@@ -184,28 +185,55 @@ fn main() -> ExitCode {
         // What the emulator sees of controllers, for when input does not respond and there is
         // no telling whether the problem is the device, the saved name or the mapping.
         Some("controls") => {
-            let pads = input::gamepads::Gamepads::new();
-            let names = pads.names();
-            match names.is_empty() {
+            let mut desktop = ui::host_input::DesktopInput::start();
+            let names = desktop.gamepads.names();
+            let list = desktop.gamepads.pads();
+            match list.is_empty() {
                 true => println!("no controller seen by the system"),
                 false => {
                     println!("controllers seen, in system order:");
-                    for (i, name) in names.iter().enumerate() {
-                        println!("  {i}: {name}");
+                    for (i, (name, info)) in list.iter().enumerate() {
+                        let hex = |id: Option<u16>| {
+                            id.map_or("?".to_string(), |id| format!("{id:04x}"))
+                        };
+                        println!(
+                            "  {i}: {name} [system {:?}, {}:{}, mapping {}]",
+                            info.os_name,
+                            hex(info.vendor),
+                            hex(info.product),
+                            info.mapping
+                        );
                     }
                 }
             }
             // Each controller's motion sensor: it is what feeds the port's Boomerang, and a
             // controller with a sensor that does not move the Boomerang is usually the device
             // node without permission.
-            let sensors = input::sensors::Sensors::start();
             std::thread::sleep(std::time::Duration::from_millis(1500));
+            for i in 0..desktop.real_boomerangs.count() {
+                let name = input::real_boomerang::RealBoomerangs::name(i);
+                match desktop.real_boomerangs.state(i) {
+                    Some(s) if s.permission_denied => {
+                        println!("  {name}: NO PERMISSION — the udev rule:");
+                        println!("    {}", input::sensors::UDEV_RULE);
+                    }
+                    Some(s) if s.with_accelerometer => {
+                        let [x, y, z] = s.acceleration;
+                        println!("  {name}: [{x:+.2} {y:+.2} {z:+.2}] g");
+                    }
+                    Some(_) => println!("  {name}: no reading yet"),
+                    None => {}
+                }
+            }
             for (i, name) in names.iter().enumerate() {
-                let sensor =
-                    pads.identity(Some(name), i)
-                        .and_then(|(os_name, vendor, product, order)| {
-                            sensors.for_controller(&os_name, vendor, product, order)
-                        });
+                let sensor = desktop
+                    .gamepads
+                    .identity(Some(name), i)
+                    .and_then(|(os_name, vendor, product, order)| {
+                        desktop
+                            .sensors
+                            .for_controller(&os_name, vendor, product, order)
+                    });
                 match sensor {
                     Some(s) if s.permission_denied => {
                         println!(
@@ -239,7 +267,7 @@ fn main() -> ExitCode {
                     },
                 };
                 println!(
-                    "port {}: {}, device {:?}, chosen {:?} -> {found}",
+                    "port {}: {}, device {:?}, chosen {:?} -> {found}, gain {}%",
                     port + 1,
                     match player.enabled {
                         true => "on",
@@ -247,13 +275,18 @@ fn main() -> ExitCode {
                     },
                     player.device_kind,
                     chosen.unwrap_or("none"),
+                    player.motion_gain_percent,
+                );
+                println!(
+                    "    motion: {}",
+                    desktop.port_motion_diagnostic(&settings.controls, port)
                 );
             }
             // With `--read`, it stays a while showing what comes in: it is the only way to tell
             // "the controller is not seen" from "the controller is seen and the mapping does not
             // match".
             if args.iter().any(|a| a == "--read") {
-                let mut pads = pads;
+                let pads = &mut desktop.gamepads;
                 println!("reading for 15 seconds — press the buttons");
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
                 let mut before: Vec<String> = vec![String::new(); input::PORTS];
@@ -343,6 +376,35 @@ fn main() -> ExitCode {
                 installed,
                 surfaces,
             ))
+        }
+        // Shows the real Boomerang receiver live: accelerometer and buttons.
+        Some("boomerang") => {
+            let boomerang_seconds: u64 = args
+                .iter()
+                .find_map(|a| a.strip_prefix("--seconds="))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(10);
+            let boomerangs = input::real_boomerang::RealBoomerangs::start();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(boomerang_seconds);
+            while std::time::Instant::now() < end {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                match boomerangs.state(0) {
+                    Some(state) if state.permission_denied => {
+                        println!("real Boomerang found, but /dev/hidraw is not readable: add the udev rule for 15a2:0003");
+                    }
+                    Some(state) => {
+                        let [x, y, z] = state.acceleration;
+                        let pressed = state.pressed_names();
+                        println!(
+                            "x {x:+.2} y {y:+.2} z {z:+.2} g  accelerometer: {}  hat: {}  buttons: {pressed:?}",
+                            if state.with_accelerometer { "yes" } else { "not yet" },
+                            state.hat
+                        );
+                    }
+                    None => println!("no real Boomerang receiver"),
+                }
+            }
+            ExitCode::SUCCESS
         }
         // Shows the Wii Remote live: buttons and acceleration, to check the reading without a
         // window.
@@ -507,12 +569,14 @@ fn main() -> ExitCode {
                              [--ports=pad|keyboard|none,...] [--key-names=ms:name,...]"
             );
             eprintln!(
-                "     zeebx session <file.zip> [--seconds=N] [--keys=ms:button,...] [--dump=FRAME.bmp] [--shots=ms,...] [--gpu] [--serial=PATH] [--factory] [--no-end-of-life] [--no-transitions] [--scale=N] [--msaa=N] [--aniso=N] [--profile[=MS]] [--boomerang] [--motion=ms:x:y:z,...] [--wiimote] [--aspect=16:9]
+                "     zeebx session <file.zip> [--seconds=N] [--keys=ms:button,...] [--dump=FRAME.bmp] [--shots=ms,...] [--gpu] [--serial=PATH] [--factory] [--no-end-of-life] [--no-transitions] [--scale=N] [--msaa=N] [--aniso=N] [--profile[=MS]] [--boomerang] [--motion=ms:x:y:z,...] [--wiimote] [--real-boomerang] [--aspect=16:9]
                              [--ports=pad,pad] [--dpad-on-axes] [--dump-surfaces=DIR]  (the window's session, without a window)"
             );
             eprintln!(
                 "     zeebx bench <file.mod|zip> [--seconds=N] [--keys=ms:key,...] [--dump=FRAME.bmp] [--key-names=ms:name,...] [--installed=0xCLSID[:id],...] [--dump-surfaces=DIR] [--dpad-on-axes]  (Dynarmic, without a window)"
             );
+            eprintln!("     zeebx boomerang [--seconds=N]  (live real Boomerang receiver)");
+            eprintln!("     zeebx wiimote [--seconds=N]  (live Wii Remote)");
             ExitCode::FAILURE
         }
     }
@@ -1339,11 +1403,16 @@ fn windowless_session(
         .as_deref()
         .map(library::scan)
         .unwrap_or_default();
-    // `--wiimote` uses the connected Wii Remote instead of the script.
+    // `--wiimote` / `--real-boomerang` use a connected controller instead of the script.
     let wiimote = cli_args().into_iter()
         .any(|a| a == "--wiimote")
         .then(input::wiimote::Wiimotes::start);
-    let boomerang = boomerang.or(wiimote.as_ref().map(|_| Vec::new()));
+    let real_boomerang = cli_args().into_iter()
+        .any(|a| a == "--real-boomerang")
+        .then(input::real_boomerang::RealBoomerangs::start);
+    let boomerang = boomerang
+        .or(wiimote.as_ref().map(|_| Vec::new()))
+        .or(real_boomerang.as_ref().map(|_| Vec::new()));
     let ports = match (requested_ports, &boomerang) {
         (Some(ports), _) => ports,
         (None, Some(_)) => [Some(bindings::Device::Boomerang), None],
@@ -1405,8 +1474,37 @@ fn windowless_session(
         } else {
             pad = input::Pad::default();
         }
+        let mut real_boomerang_state = None;
+        if let Some(real) = &real_boomerang
+            && let Some(state) = real.state(0)
+        {
+            const BUTTONS: [(&str, &str); 7] = [
+                ("up", "up"),
+                ("down", "down"),
+                ("left", "left"),
+                ("right", "right"),
+                ("1", "b1"),
+                ("2", "b2"),
+                ("home", "back"),
+            ];
+            for (theirs, ours) in BUTTONS {
+                if state.pressed(theirs)
+                    && let Some(index) = input::Pad::button_by_name(ours)
+                {
+                    pad.press(index, true);
+                }
+            }
+            real_boomerang_state = Some(state);
+        }
         session.set_port_pad(0, pad);
-        if let Some(wiimotes) = &wiimote {
+        if let Some(state) = real_boomerang_state {
+            let motion = if state.with_accelerometer {
+                state.acceleration
+            } else {
+                [0.0, 0.0, 1.0]
+            };
+            session.set_port_motion(0, motion);
+        } else if let Some(wiimotes) = &wiimote {
             // The same rotation into the Boomerang's frame of reference that the window applies.
             let [x, y, z] = wiimotes
                 .state(0)

@@ -8,8 +8,9 @@
 
 use std::collections::HashSet;
 
-use crate::input::bindings::{Device, Controls, Source};
+use crate::input::bindings::{Controls, Device, MotionCalibration, Source};
 use crate::input::gamepads::Gamepads;
+use crate::input::real_boomerang::{RealBoomerangState, RealBoomerangs};
 use crate::input::sensors::{SensorState, Sensors};
 use crate::input::wiimote::{WiimoteState, Wiimotes};
 use crate::input::{PORTS, Pad};
@@ -19,11 +20,76 @@ use crate::ui::settings::Shortcuts;
 /// [`DesktopInput::port_motion`].
 const VENDOR_NINTENDO: u16 = 0x057e;
 
+/// Sony's VID. A DualShock 4 lying face up on the table measures about
+/// `[0.04, 0.98, 0.19] g` on Linux: its Y is the face normal (Y-up) and its Z is
+/// the in-plane width, while the Boomerang frame is Z-up out of the face. Rotate
+/// the Sony frame into the Boomerang frame, keeping it right-handed:
+/// `[x, -z, y]`.
+const VENDOR_SONY: u16 = 0x054c;
+
+/// A right-handed frame used by a motion sensor, named after the family it comes from.
+///
+/// The Boomerang frame is `X` = length, `Y` = in-plane width, `Z` = out of the button face. Each
+/// family's evdev frame differs, so the conversion is measured, not guessed: see the measured
+/// table in `docs/implementation/20-boomerang-and-wii-remote.md` for the source of each mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MotionFrame {
+    /// Real receiver / already-Boomerang axes.
+    Boomerang,
+    /// Wii Remote: kernel `Y` is the long axis, `X` the width, `Z` the face normal.
+    WiiRemote,
+    /// Sony DS3/DS4/DualSense: `Y` is the face normal, `Z` the in-plane width.
+    Sony,
+    /// Nintendo Pro Controller: length along `Y`, like the Wii Remote, opposite sign on `X`.
+    Nintendo,
+    /// Not measured yet; pass through until someone measures it.
+    Unknown,
+}
+
+impl MotionFrame {
+    /// A short label for diagnostics, naming the measured mapping.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Boomerang => "Boomerang (identity)",
+            Self::WiiRemote => "Wii Remote [y, -x, z]",
+            Self::Sony => "Sony [x, -z, y]",
+            Self::Nintendo => "Nintendo [-y, x, z]",
+            Self::Unknown => "unknown (pass-through)",
+        }
+    }
+}
+
+/// One place to turn any device frame into the Boomerang frame.
+///
+/// **Every entry is a signed permutation with determinant `+1`.** Swapping two axes without
+/// negating one mirrors left and right.
+pub fn to_boomerang(frame: MotionFrame, raw: [f32; 3]) -> [f32; 3] {
+    match frame {
+        MotionFrame::Boomerang => raw,
+        MotionFrame::WiiRemote => [raw[1], -raw[0], raw[2]],
+        MotionFrame::Sony => [raw[0], -raw[2], raw[1]],
+        MotionFrame::Nintendo => [-raw[1], raw[0], raw[2]],
+        MotionFrame::Unknown => raw,
+    }
+}
+
+/// Which frame a port's sensor reports in.
+pub fn frame_for_sensor(sensor: &PortSensor) -> MotionFrame {
+    match sensor {
+        PortSensor::RealBoomerang(_) => MotionFrame::Boomerang,
+        PortSensor::Wiimote(_) => MotionFrame::WiiRemote,
+        PortSensor::Controller(s) if s.vendor == VENDOR_SONY => MotionFrame::Sony,
+        PortSensor::Controller(s) if s.vendor == VENDOR_NINTENDO => MotionFrame::Nintendo,
+        _ => MotionFrame::Unknown,
+    }
+}
+
 /// The motion of a port without a sensor: still, face up.
 pub const AT_REST: [f32; 3] = [0.0, 0.0, 1.0];
 
 /// Where a port's Boomerang motion comes from. See [`DesktopInput::port_sensor`].
 pub enum PortSensor {
+    RealBoomerang(RealBoomerangState),
     Wiimote(WiimoteState),
     Controller(SensorState),
     /// A chosen controller that has no motion sensor, by its name in the list.
@@ -35,9 +101,18 @@ impl PortSensor {
     /// What to say about the sensor, on the controls screen and in the calibration notice.
     pub fn describe(&self, catalog: &crate::ui::i18n::Catalog) -> String {
         let (key_id, name) = match self {
+            Self::RealBoomerang(b) if b.permission_denied => {
+                ("controls.boomerang.sensor_denied", "Real Boomerang")
+            }
+            Self::RealBoomerang(b) if b.with_accelerometer => {
+                ("controls.boomerang.sensor", "Real Boomerang")
+            }
+            Self::RealBoomerang(_) => ("controls.boomerang.sensor_waiting", "Real Boomerang"),
             Self::Wiimote(w) if w.with_accelerometer => ("controls.boomerang.sensor", "Wii Remote"),
             Self::Wiimote(_) => ("controls.boomerang.sensor_waiting", "Wii Remote"),
-            Self::Controller(s) if s.permission_denied => ("controls.boomerang.sensor_denied", s.name.as_str()),
+            Self::Controller(s) if s.permission_denied => {
+                ("controls.boomerang.sensor_denied", s.name.as_str())
+            }
             Self::Controller(s) if s.has_reading => ("controls.boomerang.sensor", s.name.as_str()),
             Self::Controller(s) => ("controls.boomerang.sensor_waiting", s.name.as_str()),
             Self::NoSensor(name) => ("controls.boomerang.no_sensor", name.as_str()),
@@ -49,9 +124,26 @@ impl PortSensor {
     /// The measured acceleration, once the sensor has sent any.
     pub fn acceleration(&self) -> Option<[f32; 3]> {
         match self {
+            Self::RealBoomerang(b) if b.with_accelerometer => Some(b.acceleration),
             Self::Wiimote(wiimote) if wiimote.with_accelerometer => Some(wiimote.acceleration),
             Self::Controller(sensor) if sensor.has_reading => Some(sensor.acceleration),
             _ => None,
+        }
+    }
+
+    /// Why the sensor has no reading, for the diagnostics.
+    pub fn state_label(&self) -> &'static str {
+        match self {
+            Self::RealBoomerang(b) if b.permission_denied => "permission denied",
+            Self::RealBoomerang(b) if b.with_accelerometer => "reading",
+            Self::RealBoomerang(_) => "no reading yet",
+            Self::Wiimote(w) if w.with_accelerometer => "reading",
+            Self::Wiimote(_) => "no reading yet",
+            Self::Controller(s) if s.permission_denied => "permission denied",
+            Self::Controller(s) if s.has_reading => "reading",
+            Self::Controller(_) => "no reading yet",
+            Self::NoSensor(_) => "no sensor on this controller",
+            Self::Off => "no controller",
         }
     }
 }
@@ -92,6 +184,8 @@ pub fn key_pressed(source: &Source, key_events: &HashSet<String>) -> bool {
 pub struct DesktopInput {
     /// The real controllers connected to the computer.
     pub gamepads: Gamepads,
+    /// The real Boomerang receiver (`15a2:0003`), read through hidraw.
+    pub real_boomerangs: RealBoomerangs,
     /// The Wii Remotes: controllers mappable like the others, with their accelerometer.
     pub wiimotes: Wiimotes,
     /// The motion sensors of the other controllers, which feed the port's Boomerang.
@@ -102,6 +196,7 @@ impl DesktopInput {
     pub fn start() -> Self {
         Self {
             gamepads: Gamepads::default(),
+            real_boomerangs: RealBoomerangs::start(),
             wiimotes: Wiimotes::start(),
             sensors: Sensors::start(),
         }
@@ -136,6 +231,7 @@ impl DesktopInput {
             };
             let device = player.device.as_deref();
             let wiimote = self.port_wiimote(controls, port);
+            let real_boomerang = self.port_real_boomerang(controls, port);
             player
                 .sources(crate::speed::turbo::TURBO_BUTTON)
                 .iter()
@@ -143,6 +239,9 @@ impl DesktopInput {
                     key_pressed(source, key_events)
                         || self.gamepads.is_active(device, port, source)
                         || wiimote.is_some_and(|w| w.source_active(source))
+                        || real_boomerang
+                            .as_ref()
+                            .is_some_and(|b| b.source_active(source))
                 })
         })
     }
@@ -174,12 +273,16 @@ impl DesktopInput {
         // The Wii Remote does not go through gilrs: its buttons are sources of their own (`WiiA`,
         // `Wii1`…), read from the state its thread keeps.
         let wiimote = self.port_wiimote(controls, port);
+        let real_boomerang = self.port_real_boomerang(controls, port);
         let mut pad = player.pad(
             |source| {
                 !shortcuts.reserved().any(|reserved| reserved == source)
                     && (key_pressed(source, key_events)
                         || gamepads.is_active(device, port, source)
-                        || wiimote.is_some_and(|w| w.source_active(source)))
+                        || wiimote.is_some_and(|w| w.source_active(source))
+                        || real_boomerang
+                            .as_ref()
+                            .is_some_and(|b| b.source_active(source)))
             },
             |axis| gamepads.value(device, port, axis),
         );
@@ -229,6 +332,21 @@ impl DesktopInput {
         self.wiimotes.state(order)
     }
 
+    /// A real Boomerang receiver: the one chosen in the controller list or by
+    /// the "Real Boomerang mode" checkbox. Nothing is auto-selected; that
+    /// keeps the checkbox authoritative and leaves the Wii Remote fallback
+    /// untouched when it is off.
+    pub fn port_real_boomerang(
+        &self,
+        controls: &Controls,
+        port: usize,
+    ) -> Option<RealBoomerangState> {
+        let player = controls.player(port)?;
+        let chosen = player.device.as_deref()?;
+        let index = RealBoomerangs::index_of_name(chosen)?;
+        self.real_boomerangs.state(index)
+    }
+
     /// The motion sensor that feeds a port's Boomerang.
     ///
     /// **It is the one of the controller chosen on the port**, whatever it is: a Wii Remote, a Pro
@@ -240,6 +358,9 @@ impl DesktopInput {
         let Some(player) = controls.player(port) else {
             return PortSensor::Off;
         };
+        if let Some(state) = self.port_real_boomerang(controls, port) {
+            return PortSensor::RealBoomerang(state);
+        }
         let chosen = player.device.as_deref();
         if chosen.is_none_or(|name| Wiimotes::index_of_name(name).is_some()) {
             return match self.port_wiimote(controls, port) {
@@ -268,24 +389,66 @@ impl DesktopInput {
     /// The sign of X was set by hand, in Crash Nitro Kart: with the Boomerang's X opposite to the
     /// Wii Remote's Y, turning the wheel to the right took the kart to the left.
     ///
-    /// Nintendo controllers also swap X and Y. `hid-nintendo` reports the Pro Controller's length
-    /// on Y: upright, facing the player, gravity fell on the Boomerang's X, and the preview rotated
-    /// ninety degrees to the right. And the sign is the opposite of the Wii Remote's: with Y passed
-    /// as it came, turning left took the kart to the right. The other controllers pass straight
-    /// through until someone measures them.
+    /// The measured frames live in [`MotionFrame`] and [`to_boomerang`]: Sony `[x, -z, y]`,
+    /// Nintendo `[-y, x, z]`, Wii Remote `[kernel_y, -kernel_x, kernel_z]`, real receiver identity.
+    /// Other families pass straight through until someone measures them.
     pub fn port_motion(&self, controls: &Controls, port: usize) -> [f32; 3] {
         let sensor = self.port_sensor(controls, port);
         let Some(raw) = sensor.acceleration() else {
             return AT_REST;
         };
-        let [x, y, z] = controls
-            .player(port)
-            .map_or(raw, |player| player.motion_calibration.apply(raw));
-        match sensor {
-            PortSensor::Wiimote(_) => [y, x, z],
-            PortSensor::Controller(s) if s.vendor == VENDOR_NINTENDO => [-y, x, z],
-            _ => [x, y, z],
-        }
+        // Orientation comes before calibration: the calibration is stored against the
+        // Boomerang frame, not against whatever the controller's driver reports.
+        let raw = to_boomerang(frame_for_sensor(&sensor), raw);
+        let raw = if matches!(sensor, PortSensor::RealBoomerang(_))
+            && controls.player(port).is_some_and(|player| {
+                player.motion_calibration != MotionCalibration::default()
+                    && player.motion_calibration.units_per_g_mg == 0
+            })
+        {
+            // A calibration saved before the receiver's units were corrected was computed
+            // with 60 units/g. Feed it the same scale so it still maps rest to 1 g.
+            let legacy = crate::input::real_boomerang::UNITS_PER_G / 60.0;
+            [raw[0] * legacy, raw[1] * legacy, raw[2] * legacy]
+        } else {
+            raw
+        };
+        let [x, y, z] = controls.player(port).map_or(raw, |player| {
+            player.apply_motion_gain(player.motion_calibration.apply(raw))
+        });
+        [x, y, z]
+    }
+
+    /// One-line diagnostic of a port's motion path, for `zeebx controls`: the frame mapping,
+    /// driver raw g, oriented pre-calibration g, mapped+gain output, calibration bias/scale
+    /// markers, gain and the sensor state/reason.
+    pub fn port_motion_diagnostic(&self, controls: &Controls, port: usize) -> String {
+        let player = controls.player(port);
+        let sensor = self.port_sensor(controls, port);
+        let frame = frame_for_sensor(&sensor).name();
+        let driver = sensor.acceleration();
+        let raw = self.raw_port_motion(controls, port);
+        let mapped = self.port_motion(controls, port);
+        let calibration = player.map_or_else(MotionCalibration::default, |p| p.motion_calibration);
+        let gain = player.map_or(100, |p| p.motion_gain_percent);
+        let vector = |name: &str, value: Option<[f32; 3]>| match value {
+            Some([x, y, z]) => format!("{name} [{x:+.2} {y:+.2} {z:+.2}] g"),
+            None => format!("{name} none"),
+        };
+        format!(
+            "frame {frame}; {}; {}; mapped [{:+.2} {:+.2} {:+.2}] g; bias [{:+} {:+} {:+}] mg; scale {} mg/g; calibration units {} mg/g; gain {gain}%; state {}",
+            vector("driver", driver),
+            vector("raw", raw),
+            mapped[0],
+            mapped[1],
+            mapped[2],
+            calibration.zero_mg[0],
+            calibration.zero_mg[1],
+            calibration.zero_mg[2],
+            calibration.scale_mg,
+            calibration.units_per_g_mg,
+            sensor.state_label(),
+        )
     }
 
     /// The motion of all ports, in their order.
@@ -295,7 +458,9 @@ impl DesktopInput {
 
     /// The acceleration the port's sensor measures, without calibration.
     pub fn raw_port_motion(&self, controls: &Controls, port: usize) -> Option<[f32; 3]> {
-        self.port_sensor(controls, port).acceleration()
+        let sensor = self.port_sensor(controls, port);
+        let raw = sensor.acceleration()?;
+        Some(to_boomerang(frame_for_sensor(&sensor), raw))
     }
 }
 
@@ -307,10 +472,19 @@ mod tests {
     #[test]
     fn the_arrow_triggers_the_mapping_in_both_spellings() {
         let pressed = HashSet::from([canonical_key_name("ArrowUp")]);
-        assert!(key_pressed(&Source::key("ArrowUp"), &pressed), "the factory one");
-        assert!(key_pressed(&Source::key("Up"), &pressed), "the captured one");
+        assert!(
+            key_pressed(&Source::key("ArrowUp"), &pressed),
+            "the factory one"
+        );
+        assert!(
+            key_pressed(&Source::key("Up"), &pressed),
+            "the captured one"
+        );
         assert!(!key_pressed(&Source::key("ArrowDown"), &pressed));
-        assert!(!key_pressed(&Source::button("DPadUp"), &pressed), "a button is not a key");
+        assert!(
+            !key_pressed(&Source::button("DPadUp"), &pressed),
+            "a button is not a key"
+        );
     }
 
     /// A non-egui layout key such as cedilla on an ABNT2 keyboard maps by its lowercase
@@ -321,5 +495,69 @@ mod tests {
         assert!(key_pressed(&Source::key("ç"), &pressed));
         assert!(key_pressed(&Source::key("Ç"), &pressed));
         assert!(!key_pressed(&Source::key("C"), &pressed));
+    }
+    /// A DualShock 4 lying flat face-up has gravity on Y; after the rotation the
+    /// Boomerang frame sees it on Z, as the real receiver does.
+    #[test]
+    fn dualshock4_face_up_uses_the_boomerang_frame() {
+        let raw = [0.036995, 0.982178, 0.189209];
+        let oriented = to_boomerang(MotionFrame::Sony, raw);
+        assert!((oriented[0] - raw[0]).abs() < 1e-6);
+        assert!((oriented[1] + raw[2]).abs() < 1e-6);
+        assert!((oriented[2] - raw[1]).abs() < 1e-6);
+        let calibration = MotionCalibration::from_rest(oriented).expect("face up is accepted");
+        let rest = calibration.apply(oriented);
+        assert!(rest[0].abs() < 1e-3 && rest[1].abs() < 1e-3 && (rest[2] - 1.0).abs() < 1e-3);
+    }
+
+    /// The DualShock 3 shares Sony's frame: face up is on Y, the wheel is on −Z.
+    #[test]
+    fn dualshock3_uses_the_sony_frame() {
+        let raw = [-0.11, 1.02, 0.13];
+        let oriented = to_boomerang(MotionFrame::Sony, raw);
+        let calibration = MotionCalibration::from_rest(oriented).expect("face up is accepted");
+        let rest = calibration.apply(oriented);
+        assert!(rest[0].abs() < 0.05 && rest[1].abs() < 0.05 && (rest[2] - 1.0).abs() < 0.05);
+        // Wheel: gravity moves to Boomerang Y, with a small Z component left over.
+        let wheel = to_boomerang(MotionFrame::Sony, [-0.14, 0.22, -0.96]);
+        assert!(wheel[1] > 0.8 && wheel[2] > 0.0 && wheel[2] < 0.5, "{wheel:?}");
+    }
+
+    /// Every measured frame is a rotation: same length, determinant +1, and never a mirror.
+    #[test]
+    fn the_measured_frames_are_right_handed() {
+        let frames = [
+            (MotionFrame::Boomerang, "Boomerang"),
+            (MotionFrame::WiiRemote, "Wii Remote"),
+            (MotionFrame::Sony, "Sony"),
+            (MotionFrame::Nintendo, "Nintendo"),
+        ];
+        for (frame, name) in frames {
+            let columns = [
+                to_boomerang(frame, [1.0, 0.0, 0.0]),
+                to_boomerang(frame, [0.0, 1.0, 0.0]),
+                to_boomerang(frame, [0.0, 0.0, 1.0]),
+            ];
+            let length = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            for column in columns {
+                assert!((length(column) - 1.0).abs() < 1e-6, "{name} column {column:?}");
+            }
+            let det = columns[0][0] * columns[1][1] * columns[2][2]
+                + columns[0][1] * columns[1][2] * columns[2][0]
+                + columns[0][2] * columns[1][0] * columns[2][1]
+                - columns[0][2] * columns[1][1] * columns[2][0]
+                - columns[0][1] * columns[1][0] * columns[2][2]
+                - columns[0][0] * columns[1][2] * columns[2][1];
+            assert!((det - 1.0).abs() < 1e-6, "{name} determinant {det}");
+        }
+    }
+
+    #[test]
+    fn the_motion_frame_diagnostic_names_the_mappings() {
+        assert_eq!(MotionFrame::Boomerang.name(), "Boomerang (identity)");
+        assert_eq!(MotionFrame::WiiRemote.name(), "Wii Remote [y, -x, z]");
+        assert_eq!(MotionFrame::Sony.name(), "Sony [x, -z, y]");
+        assert_eq!(MotionFrame::Nintendo.name(), "Nintendo [-y, x, z]");
+        assert_eq!(MotionFrame::Unknown.name(), "unknown (pass-through)");
     }
 }

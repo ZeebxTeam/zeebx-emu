@@ -170,7 +170,6 @@ pub mod qobject {
         #[cxx_name = "unlockSync"]
         fn unlock_sync(self: &Library) -> QString;
 
-
         #[inherit]
         fn index(self: &Library, row: i32, column: i32, parent: &QModelIndex) -> QModelIndex;
 
@@ -194,11 +193,11 @@ use cxx_qt_lib::{
     QMapPair_QString_QVariant, QModelIndex, QString, QVariant,
 };
 
-use zeebx::loader::archive;
 use zeebx::bridge;
-use zeebx::ui::zwheel_metadata;
+use zeebx::loader::archive;
 use zeebx::ui::navigation::Command;
 use zeebx::ui::settings::LibraryMode;
+use zeebx::ui::zwheel_metadata;
 
 use super::emu_core;
 
@@ -269,6 +268,9 @@ fn image(address: &str) -> QImage {
         } else if address.starts_with("slot/") {
             owned = emu_core.slot_image(address);
             owned.as_ref()
+        } else if address.starts_with("boomerang3d/") {
+            owned = zeebx::input::real_boomerang::preview(address);
+            owned.as_ref()
         } else {
             emu_core.image(address)
         };
@@ -317,18 +319,24 @@ impl qobject::Library {
                 PATH => text(&emu_core.games[game_index].path.display().to_string()),
                 DESCRIPTION => {
                     let language = emu_core.catalog.current();
-                    text(info.and_then(|info| info.description(language)).unwrap_or_default())
+                    text(
+                        info.and_then(|info| info.description(language))
+                            .unwrap_or_default(),
+                    )
                 }
                 CLASS_ID => text(&class_id.map(|c| format!("{c:#010x}")).unwrap_or_default()),
                 COVER => text(&format!("image://zeebx/cover/{generation}/{game_index}")),
                 SHARP_COVER => {
-                    let sharp = emu_core.cover(game_index).is_some_and(|image| {
-                        zwheel_metadata::upscale_nearest(image, COVER_FRAME)
-                    });
+                    let sharp = emu_core
+                        .cover(game_index)
+                        .is_some_and(|image| zwheel_metadata::upscale_nearest(image, COVER_FRAME));
                     QVariant::from(&sharp)
                 }
                 LOGO => match info.is_some_and(|info| info.logo.is_some()) {
-                    true => text(&format!("image://zeebx/logo/{generation}/{}", class_id.unwrap_or(0))),
+                    true => text(&format!(
+                        "image://zeebx/logo/{generation}/{}",
+                        class_id.unwrap_or(0)
+                    )),
                     false => text(""),
                 },
                 ICON => match emu_core.games[game_index].icon.is_some() {
@@ -387,7 +395,10 @@ impl qobject::Library {
         ] {
             item.insert(QString::from(name), self.data(&index, role));
         }
-        item.insert(QString::from("favorite"), QVariant::from(&self.is_favorite(line)));
+        item.insert(
+            QString::from("favorite"),
+            QVariant::from(&self.is_favorite(line)),
+        );
         item
     }
 
@@ -407,7 +418,12 @@ impl qobject::Library {
 
     pub fn favorite_lines(&self) -> QList<i32> {
         let lines = emu_core::with(|emu_core| emu_core.favorite_lines());
-        QList::from(lines.into_iter().map(|line| line as i32).collect::<Vec<_>>())
+        QList::from(
+            lines
+                .into_iter()
+                .map(|line| line as i32)
+                .collect::<Vec<_>>(),
+        )
     }
 
     pub fn open(&self, line: i32) -> QString {
@@ -423,7 +439,10 @@ impl qobject::Library {
 
     pub fn key_id(&self, line: i32) -> QString {
         let path = emu_core::with(|emu_core| row_path(emu_core, line));
-        QString::from(path.and_then(|c| zeebx::library::game_key(&c)).unwrap_or_default())
+        QString::from(
+            path.and_then(|c| zeebx::library::game_key(&c))
+                .unwrap_or_default(),
+        )
     }
 
     pub fn details(&self, line: i32) -> QMap<QMapPair_QString_QVariant> {
@@ -442,9 +461,15 @@ impl qobject::Library {
         );
         let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let (custom, decimal_comma) = emu_core::with(|emu_core| {
-            (emu_core.custom(&key_id), !emu_core.catalog.current().starts_with("en"))
+            (
+                emu_core.custom(&key_id),
+                !emu_core.catalog.current().starts_with("en"),
+            )
         });
-        details.insert(QString::from("size"), text(&readable_size(bytes, decimal_comma)));
+        details.insert(
+            QString::from("size"),
+            text(&readable_size(bytes, decimal_comma)),
+        );
         details.insert(QString::from("custom"), QVariant::from(&custom));
         details.insert(QString::from("keyId"), text(&key_id));
         details
@@ -463,7 +488,9 @@ impl qobject::Library {
     pub fn open_path(&self, path: &QString) -> QString {
         let path = PathBuf::from(String::from(path));
         let path = std::fs::canonicalize(&path).unwrap_or(path);
-        response(emu_core::with(|emu_core| emu_core.open_from_library(Path::new(&path))))
+        response(emu_core::with(|emu_core| {
+            emu_core.open_from_library(Path::new(&path))
+        }))
     }
 
     pub fn has_z_wheel(&self) -> bool {
@@ -476,13 +503,21 @@ impl qobject::Library {
 
     pub fn window_width(&self) -> f64 {
         emu_core::with(|emu_core| {
-            emu_core.settings.graphics.window_size.map_or(0.0, |[width, _]| width as f64)
+            emu_core
+                .settings
+                .graphics
+                .window_size
+                .map_or(0.0, |[width, _]| width as f64)
         })
     }
 
     pub fn window_height(&self) -> f64 {
         emu_core::with(|emu_core| {
-            emu_core.settings.graphics.window_size.map_or(0.0, |[_, height]| height as f64)
+            emu_core
+                .settings
+                .graphics
+                .window_size
+                .map_or(0.0, |[_, height]| height as f64)
         })
     }
 
@@ -552,7 +587,9 @@ impl qobject::Library {
 
     pub fn unlock_sync(&self) -> QString {
         let message = match bridge::unlock_sync(&archive::device_dir()) {
-            Ok(_) => emu_core::with(|emu_core| emu_core.catalog.get("nav.unlock_sync.done").to_string()),
+            Ok(_) => {
+                emu_core::with(|emu_core| emu_core.catalog.get("nav.unlock_sync.done").to_string())
+            }
             Err(error) => error,
         };
         QString::from(&message)
@@ -577,10 +614,9 @@ impl qobject::Library {
                     "library.no_match",
                     &[("query", emu_core.current_search().trim())],
                 ),
-                (Some(dir), true) => catalog.format(
-                    "library.empty",
-                    &[("folder", &dir.display().to_string())],
-                ),
+                (Some(dir), true) => {
+                    catalog.format("library.empty", &[("folder", &dir.display().to_string())])
+                }
             };
             (count, empty)
         });

@@ -13,9 +13,11 @@ pub mod sony;
 #[cfg(feature = "desktop")]
 pub mod padview;
 pub mod phone;
+pub mod real_boomerang;
 pub mod sensors;
 pub mod touch;
 pub mod wiimote;
+pub mod motion_filter;
 
 /// How many input ports the console has.
 ///

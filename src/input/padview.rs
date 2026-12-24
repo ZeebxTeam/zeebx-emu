@@ -19,8 +19,12 @@ use resvg::{tiny_skia, usvg};
 
 /// The controller art, embedded in the binary so the screen works without any file.
 pub const DEFAULT_ART: &[u8] = include_bytes!("../../assets/controller.png");
-/// The map of the regions of the embedded art.
+/// The Dragon art on the same shared stage as the Z-Pad (Dragon 100%, Z-Pad 85.6% height).
+pub const DRAGON_ART: &[u8] = include_bytes!("../../assets/dragon.png");
+/// The map of the regions of the embedded Z-Pad art.
 pub const DEFAULT_MAP: &str = include_str!("../../assets/controller-map.svg");
+/// The map of the Dragon art: different layout, same stage coordinates.
+pub const DRAGON_MAP: &str = include_str!("../../assets/dragon-map.svg");
 
 /// From how much opacity the silhouette counts as "there is a button here".
 const HIT_ALPHA: u8 = 96;
@@ -148,6 +152,11 @@ impl PadArt {
     /// The embedded art, with its map.
     pub fn builtin() -> Result<Self, ArtError> {
         Self::parse(DEFAULT_ART, DEFAULT_MAP)
+    }
+
+    /// The embedded Dragon art, with its own map on the shared stage.
+    pub fn builtin_dragon() -> Result<Self, ArtError> {
+        Self::parse(DRAGON_ART, DRAGON_MAP)
     }
 
     pub fn parts(&self) -> &[Part] {
@@ -300,28 +309,42 @@ mod tests {
         out
     }
 
+    /// Both arts share one 1425×1117 stage so switching the model in the settings window does
+    /// not resize the box: the Dragon is drawn at 100%, the Z-Pad at 85.6% of its height
+    /// (scale 0.901) and translated by (-8.5, -21.3). The maps are per-art because the layouts
+    /// differ; the shared stage is what lets the button silhouettes line up with the art.
+    #[test]
+    fn both_arts_share_the_stage_and_have_their_own_maps() {
+        let zpad = PadArt::builtin().expect("the embedded Z-Pad art must open");
+        let dragon = PadArt::builtin_dragon().expect("the embedded Dragon art must open");
+        assert_eq!((zpad.width, zpad.height), (1425, 1117));
+        assert_eq!((dragon.width, dragon.height), (1425, 1117));
+        assert_eq!(dragon.parts().len(), zpad.parts().len());
+        assert_ne!(dragon.base, zpad.base);
+    }
+
     #[test]
     fn the_builtin_art_has_the_map_of_the_buttons_it_draws() {
-        let art = PadArt::builtin().expect("the embedded art must open");
-        // The D-pad, the action buttons, the analog sticks and HOME — the middle button — are
-        // drawn; the lower triggers do not appear in this art, and so they have no shape.
-        for button in [
-            "up", "down", "left", "right", "b1", "b2", "b3", "b4", "lthumb", "rthumb", "back",
-            "zl", "zr",
-        ] {
-            assert!(
-                art.parts().iter().any(|part| part.button == button),
-                "the map has no piece {button}"
-            );
+        for art in [PadArt::builtin().unwrap(), PadArt::builtin_dragon().unwrap()] {
+            // The D-pad, the action buttons, the analog sticks and HOME — the middle button —
+            // are drawn; the lower triggers do not appear in this art, and so they have no shape.
+            for button in [
+                "up", "down", "left", "right", "b1", "b2", "b3", "b4", "lthumb", "rthumb", "back",
+                "zl", "zr",
+            ] {
+                assert!(
+                    art.parts().iter().any(|part| part.button == button),
+                    "the map has no piece {button}"
+                );
+            }
         }
-        assert_eq!(art.width, 1616);
-        assert_eq!(art.height, 973);
     }
 
     #[test]
     fn the_click_lands_on_the_drawn_button() {
         let art = PadArt::builtin().unwrap();
-        let at = |x: f32, y: f32| art.hit(x / 1616.0, y / 973.0);
+        // Native Z-Pad coordinates -> shared stage: scale 0.901, translate (-8.5, -21.3).
+        let at = |x: f32, y: f32| art.hit((0.901 * x - 8.5) / 1425.0, (0.901 * y - 21.3) / 1117.0);
         // The center of each arm of the D-pad, and then the four action buttons.
         assert_eq!(at(373.0, 370.0), Some("up"));
         assert_eq!(at(373.0, 620.0), Some("down"));
@@ -337,17 +360,34 @@ mod tests {
         assert_eq!(at(995.0, 715.0), Some("rthumb"));
         // The middle button is HOME; the console has no Start.
         assert_eq!(at(807.0, 427.0), Some("back"));
+
+        // The Dragon: native Dragon coordinates translated by (-55, +135).
+        let dragon = PadArt::builtin_dragon().unwrap();
+        let at = |x: f32, y: f32| dragon.hit((x - 55.0) / 1425.0, (y + 135.0) / 1117.0);
+        assert_eq!(at(382.0, 190.0), Some("up"));
+        assert_eq!(at(382.0, 346.0), Some("down"));
+        assert_eq!(at(298.0, 266.0), Some("left"));
+        assert_eq!(at(467.0, 266.0), Some("right"));
+        assert_eq!(at(1173.0, 184.0), Some("b3"));
+        assert_eq!(at(1287.0, 283.0), Some("b4"));
+        assert_eq!(at(1173.0, 380.0), Some("b1"));
+        assert_eq!(at(1060.0, 283.0), Some("b2"));
+        assert_eq!(at(584.0, 461.5), Some("lthumb"));
+        assert_eq!(at(955.0, 461.5), Some("rthumb"));
+        assert_eq!(at(768.0, 320.0), Some("back"));
     }
 
     #[test]
     fn outside_the_touch_controls_there_is_no_button() {
         let art = PadArt::builtin().unwrap();
         // The middle of the D-pad is no direction at all, and the plain body is not a button.
-        assert_eq!(art.hit(373.0 / 1616.0, 498.0 / 973.0), None);
+        assert_eq!(art.hit((0.901 * 373.0 - 8.5) / 1425.0, (0.901 * 498.0 - 21.3) / 1117.0), None);
         assert_eq!(art.hit(0.5, 0.95), None);
         // Outside the drawing neither.
         assert_eq!(art.hit(-0.1, 0.5), None);
         assert_eq!(art.hit(0.5, 1.5), None);
+        let dragon = PadArt::builtin_dragon().unwrap();
+        assert_eq!(dragon.hit((382.0 - 55.0) / 1425.0, (268.0 + 135.0) / 1117.0), None);
     }
 
     #[test]
@@ -383,12 +423,12 @@ mod tests {
         let art = PadArt::builtin().unwrap();
         let up = art.parts().iter().find(|part| part.button == "up").unwrap();
         let [u0, v0, u1, v1] = up.bounds(&art);
-        // `up` is the rectangle 299..447 x 322..432 of the map.
+        // `up` is the rectangle 266.31..388.85 x 274.23..369.74 of the staged map.
         let close = |got: f32, want: f32| (got - want).abs() < 0.01;
-        assert!(close(u0, 299.0 / 1616.0), "u0 = {u0}");
-        assert!(close(v0, 322.0 / 973.0), "v0 = {v0}");
-        assert!(close(u1, 447.0 / 1616.0), "u1 = {u1}");
-        assert!(close(v1, 432.0 / 973.0), "v1 = {v1}");
+        assert!(close(u0, 266.31 / 1425.0), "u0 = {u0}");
+        assert!(close(v0, 274.23 / 1117.0), "v0 = {v0}");
+        assert!(close(u1, 388.85 / 1425.0), "u1 = {u1}");
+        assert!(close(v1, 369.74 / 1117.0), "v1 = {v1}");
         assert_eq!(up.alpha.len(), up.width * up.height);
     }
 

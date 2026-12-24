@@ -45,9 +45,11 @@ impl SensorState {
     }
 }
 
-/// The udev rule that opens the sensors to the session user, for the interface to show.
+/// The udev rule that opens the motion sensors and the real Boomerang receiver
+/// to the session user, for the interface to show.
 pub const UDEV_RULE: &str =
-    r#"SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_ACCELEROMETER}=="1", TAG+="uaccess""#;
+    "SUBSYSTEM==\"input\", KERNEL==\"event*\", ENV{ID_INPUT_ACCELEROMETER}==\"1\", TAG+=\"uaccess\"\n\
+     SUBSYSTEM==\"hidraw\", KERNEL==\"hidraw*\", ATTRS{idVendor}==\"15a2\", ATTRS{idProduct}==\"0003\", TAG+=\"uaccess\"";
 
 /// Where the rule goes. The number is lower than that of `73-seat-late.rules`, which is what
 /// applies `uaccess`: a rule after it would tag the node too late.
@@ -68,7 +70,8 @@ pub fn unlock_sensors() -> Result<(), String> {
         use std::io::Write;
         let script = format!(
             "cat > {RULE_FILE} && udevadm control --reload-rules && \
-             udevadm trigger --subsystem-match=input --action=change"
+             udevadm trigger --subsystem-match=input --action=change && \
+             udevadm trigger --subsystem-match=hidraw --action=change"
         );
         let mut child = std::process::Command::new("pkexec")
             .args(["sh", "-c", &script])
@@ -140,18 +143,17 @@ impl Sensors {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::input::motion_filter::{abs_value, units_per_g, MotionFilter};
     use std::collections::HashSet;
     use std::io::Read;
-    use std::os::fd::AsRawFd;
     use std::path::{Path, PathBuf};
 
     const EV_ABS: u16 = 3;
+    const EV_SYN: u16 = 0;
     /// The bit of `INPUT_PROP_ACCELEROMETER` in the `properties` file.
     const PROP_ACCELEROMETER: u64 = 1 << 6;
     /// `struct input_event` on 64 bits: `timeval` (16), `type` (2), `code` (2), `value` (4).
     const EVENT_SIZE: usize = 24;
-    /// Units per g when the driver declares no resolution.
-    const UNITS_PER_G_WITHOUT_RESOLUTION: f32 = 100.0;
 
     /// Looks for sensors forever, opening a reader for each new node.
     pub(super) fn search(states: Arc<Mutex<Vec<(PathBuf, SensorState)>>>) {
@@ -256,22 +258,6 @@ mod linux {
             .collect()
     }
 
-    /// The resolution of an axis, in units per g. It is the `resolution` of
-    /// `struct input_absinfo`, which `hid-nintendo` and `hid-playstation` fill in with the
-    /// sensor's scale.
-    fn units_per_g(file: &std::fs::File, axis: u16) -> f32 {
-        // `EVIOCGABS(axis)`: `_IOR('E', 0x40 + axis, struct input_absinfo)`, 24 bytes.
-        let request = 0x8000_0000u64 | (24 << 16) | ((b'E' as u64) << 8) | (0x40 + axis as u64);
-        let mut info = [0i32; 6];
-        // SAFETY: the `ioctl` writes exactly the 24 bytes of `input_absinfo` into `info`.
-        let result =
-            unsafe { libc::ioctl(file.as_raw_fd(), request as _, info.as_mut_ptr()) };
-        match (result, info[5]) {
-            (0, resolution) if resolution > 0 => resolution as f32,
-            _ => UNITS_PER_G_WITHOUT_RESOLUTION,
-        }
-    }
-
     /// Reads the sensor until it vanishes. Returns whether the node could not be opened for lack
     /// of permission.
     fn read(node: &Path, axes: [u16; 3], states: &Mutex<Vec<(PathBuf, SensorState)>>) -> bool {
@@ -296,22 +282,47 @@ mod linux {
         let scale = axes.map(|axis| units_per_g(&file, axis));
         let mut raw = [0u8; EVENT_SIZE];
         let mut acceleration = [0f32; 3];
+        let mut filter = MotionFilter::new();
+        // A sensor can emit nothing until it moves (the DS3's fuzz is 4), so the current value
+        // comes from `EVIOCGABS`: without it the sensor would stay "waiting" until the player
+        // moved, and calibration would never start.
+        let mut seeded = false;
+        for (axis, &scale) in axes.iter().zip(scale.iter()) {
+            if let Some(value) = abs_value(&file, *axis) {
+                acceleration[axes.iter().position(|&a| a == *axis).unwrap_or(0)] = value / scale;
+                seeded = true;
+            }
+        }
+        if seeded
+            && let Ok(mut list) = states.lock()
+            && let Some((_, state)) = list.iter_mut().find(|(n, _)| n == node)
+        {
+            state.acceleration = filter.update(acceleration);
+            state.has_reading = true;
+        }
+        let mut changed = false;
         while file.read_exact(&mut raw).is_ok() {
             let kind = u16::from_ne_bytes([raw[16], raw[17]]);
             let code = u16::from_ne_bytes([raw[18], raw[19]]);
             let value = i32::from_ne_bytes([raw[20], raw[21], raw[22], raw[23]]);
-            if kind != EV_ABS {
+            if kind == EV_ABS {
+                let Some(i) = axes.iter().position(|&e| e == code) else {
+                    continue;
+                };
+                acceleration[i] = value as f32 / scale[i];
+                changed = true;
                 continue;
             }
-            let Some(i) = axes.iter().position(|&e| e == code) else {
+            if kind != EV_SYN || !changed {
                 continue;
-            };
-            acceleration[i] = value as f32 / scale[i];
+            }
+            changed = false;
+            let filtered = filter.update(acceleration);
             let Ok(mut list) = states.lock() else {
                 return false;
             };
             if let Some((_, state)) = list.iter_mut().find(|(n, _)| n == node) {
-                state.acceleration = acceleration;
+                state.acceleration = filtered;
                 state.has_reading = true;
             }
         }
@@ -343,6 +354,28 @@ mod tests {
         assert!(!imu.belongs_to_controller("Joy-Con (L)", 0x057e, 0x2009));
         assert!(!imu.belongs_to_controller("Pro Controller", 0x057e, 0x2006));
         assert!(!imu.belongs_to_controller("", 0x057e, 0x2009));
+    }
+
+    #[test]
+    fn the_dualshock_3_sensor_binds_to_its_controller() {
+        // The DS3 splits into a sensor node and a controller node; the sensor's name is the
+        // controller's name plus "Motion Sensors".
+        let sensor = sensor(
+            "Sony PLAYSTATION(R)3 Controller Motion Sensors",
+            0x054c,
+            0x0268,
+        );
+        assert!(sensor.belongs_to_controller(
+            "Sony PLAYSTATION(R)3 Controller",
+            0x054c,
+            0x0268
+        ));
+        // A DS4 with the same name prefix and a different PID is not this controller.
+        assert!(!sensor.belongs_to_controller(
+            "Sony PLAYSTATION(R)3 Controller",
+            0x054c,
+            0x05c4
+        ));
     }
 
     #[test]
