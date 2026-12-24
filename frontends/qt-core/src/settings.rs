@@ -394,10 +394,12 @@ pub mod qobject {
 
         /// The 3D tilt about the image's X axis, in degrees.
         #[qinvokable]
+        #[cxx_name = "tiltX"]
         fn tilt_x(self: &SettingsModel) -> f64;
 
         /// The 3D tilt about the image's Y axis, in degrees.
         #[qinvokable]
+        #[cxx_name = "tiltY"]
         fn tilt_y(self: &SettingsModel) -> f64;
 
         #[qinvokable]
