@@ -229,6 +229,21 @@ pub mod qobject {
         #[cxx_name = "chooseController"]
         fn choose_controller(self: Pin<&mut SettingsModel>, index: i32);
 
+        /// Whether the port is in Real Boomerang mode: its controller is a real receiver.
+        #[qinvokable]
+        #[cxx_name = "realBoomerangMode"]
+        fn real_boomerang_mode(self: &SettingsModel) -> bool;
+
+        /// Whether a real Boomerang receiver is detected, even if its hidraw lacks permission.
+        #[qinvokable]
+        #[cxx_name = "realBoomerangAvailable"]
+        fn real_boomerang_available(self: &SettingsModel) -> bool;
+
+        /// Selects the first (preferably readable) real receiver for the port, or clears it.
+        #[qinvokable]
+        #[cxx_name = "setRealBoomerangMode"]
+        fn set_real_boomerang_mode(self: Pin<&mut SettingsModel>, enabled: bool);
+
         #[qinvokable]
         #[cxx_name = "resetMapping"]
         fn reset_mapping(self: Pin<&mut SettingsModel>);
@@ -301,7 +316,13 @@ pub mod qobject {
         /// `modifiers` are the event's `Qt::KeyboardModifiers`: they count when capturing the save
         /// state shortcuts, which accept combinations.
         #[qinvokable]
-        fn key(self: Pin<&mut SettingsModel>, code: i32, text: &QString, modifiers: i32, pressed: bool);
+        fn key(
+            self: Pin<&mut SettingsModel>,
+            code: i32,
+            text: &QString,
+            modifiers: i32,
+            pressed: bool,
+        );
 
         /// The per-frame read of the tab: the controller, the capture by controller button and the
         /// calibration in progress.
@@ -392,7 +413,7 @@ pub mod qobject {
         #[qinvokable]
         fn rotation(self: &SettingsModel) -> f64;
 
-        /// The Boomerang-frame acceleration in g, for the 3D preview.
+        /// The calibrated acceleration of the port in g, for the 3D preview.
         #[qinvokable]
         #[cxx_name = "motionX"]
         fn motion_x(self: &SettingsModel) -> f64;
@@ -405,15 +426,6 @@ pub mod qobject {
         #[cxx_name = "motionZ"]
         fn motion_z(self: &SettingsModel) -> f64;
 
-        /// The 3D tilt about the image's X axis, in degrees.
-        #[qinvokable]
-        #[cxx_name = "tiltX"]
-        fn tilt_x(self: &SettingsModel) -> f64;
-
-        /// The 3D tilt about the image's Y axis, in degrees.
-        #[qinvokable]
-        #[cxx_name = "tiltY"]
-        fn tilt_y(self: &SettingsModel) -> f64;
         #[qinvokable]
         fn calibrating(self: &SettingsModel) -> bool;
 
@@ -490,25 +502,26 @@ use cxx_qt::CxxQtType;
 use cxx_qt_lib::{QList, QRectF, QString, QStringList, QVariant};
 
 use zeebx::egui::Key;
-use zeebx::input::bindings::{Device, AxisSource, CONFIGURABLE, MotionCalibration, Source};
+use zeebx::input::bindings::{AxisSource, CONFIGURABLE, Device, MotionCalibration, Source};
 use zeebx::input::gamepads;
+use zeebx::input::real_boomerang::RealBoomerangs;
 use zeebx::input::sensors;
 use zeebx::input::wiimote::Wiimotes;
-use zeebx::input::{AXIS_RANGE, AXIS_NAMES, Pad};
+use zeebx::input::{AXIS_NAMES, AXIS_RANGE, Pad};
 use zeebx::ui::host_input::PortSensor;
 
 use zeebx::library;
-use zeebx::ui::updater::{self, Response};
 use zeebx::ui::running_game;
 use zeebx::ui::screenshot;
 use zeebx::ui::settings::{
-    self, Shortcuts, KeyCombo, Modifiers, LibraryMode, WindowMode, AspectRatio, Scaling,
-    Settings, UpdateChannel, resolution_label, level_label,
+    self, AspectRatio, KeyCombo, LibraryMode, Modifiers, Scaling, Settings, Shortcuts,
+    UpdateChannel, WindowMode, level_label, resolution_label,
 };
+use zeebx::ui::updater::{self, Response};
 
 use zeebx::speed::rewind::RewindSettings;
 use zeebx::speed::turbo::{self, TurboMode};
-use zeebx::speed::{FastForward, Frameskip, FpsLimit, ShortcutMode};
+use zeebx::speed::{FastForward, FpsLimit, Frameskip, ShortcutMode};
 
 use super::emu_core;
 
@@ -766,7 +779,11 @@ fn shortcut_for_source(shortcuts: &Shortcuts, origin: &Source) -> Shortcut {
     }
     SHORTCUTS
         .into_iter()
-        .find(|which| which.buttons(shortcuts).is_some_and(|buttons| buttons.contains(origin)))
+        .find(|which| {
+            which
+                .buttons(shortcuts)
+                .is_some_and(|buttons| buttons.contains(origin))
+        })
         .unwrap_or(Shortcut::FastForward)
 }
 
@@ -790,7 +807,12 @@ const CALIBRATION_SAMPLES: usize = 50;
 const CALIBRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The devices the port can be, in the order of QML's indices.
-const DEVICES: [Device; 4] = [Device::ZPad, Device::Controller, Device::Boomerang, Device::Keyboard];
+const DEVICES: [Device; 4] = [
+    Device::ZPad,
+    Device::Controller,
+    Device::Boomerang,
+    Device::Keyboard,
+];
 
 /// The antialias and anisotropic levels the graphics tab offers, as in egui.
 const ANTIALIAS: [u8; 4] = [1, 2, 4, 8];
@@ -840,11 +862,16 @@ fn boolean<'a>(settings: &'a mut Settings, key_id: &str) -> Option<&'a mut bool>
 }
 
 fn index<T: PartialEq>(options: &[T], value: &T) -> i32 {
-    options.iter().position(|option| option == value).unwrap_or(0) as i32
+    options
+        .iter()
+        .position(|option| option == value)
+        .unwrap_or(0) as i32
 }
 
 fn choice<T: Copy>(options: &[T], index: i32) -> Option<T> {
-    usize::try_from(index).ok().and_then(|i| options.get(i).copied())
+    usize::try_from(index)
+        .ok()
+        .and_then(|i| options.get(i).copied())
 }
 
 impl qobject::SettingsModel {
@@ -857,7 +884,10 @@ impl qobject::SettingsModel {
         self.with(|emu_core| {
             let path = |path: &Option<PathBuf>| {
                 QVariant::from(&QString::from(
-                    &path.as_ref().map(|p| p.display().to_string()).unwrap_or_default(),
+                    &path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
                 ))
             };
             if let Some(value) = boolean(&mut emu_core.settings, &key_id) {
@@ -880,13 +910,20 @@ impl qobject::SettingsModel {
                 // Zero is the system palette; the themes come after, in the selector's order.
                 "tema" => emu_core
                     .theme()
-                    .and_then(|theme| emu_core.themes.iter().position(|t| t.key_id == theme.key_id))
+                    .and_then(|theme| {
+                        emu_core
+                            .themes
+                            .iter()
+                            .position(|t| t.key_id == theme.key_id)
+                    })
                     .map_or(0, |position| position as i32 + 1),
                 "graphics.janela" => index(&WindowMode::ALL, &graphics.window),
                 "graphics.janela_do_jogo" => index(&WindowMode::ALL, &graphics.game_window),
                 "graphics.scaling" => index(&Scaling::ALL, &graphics.scaling),
                 "graphics.proporcao" => index(&AspectRatio::ALL, &graphics.ratio),
-                "graphics.resolucao_interna" => i32::from(graphics.internal_resolution.clamp(1, 6)) - 1,
+                "graphics.resolucao_interna" => {
+                    i32::from(graphics.internal_resolution.clamp(1, 6)) - 1
+                }
                 "graphics.antialias" => index(&ANTIALIAS, &graphics.antialias),
                 "graphics.anisotropico" => index(&ANISOTROPIC, &graphics.anisotropic),
                 "audio.volume" => i32::from(emu_core.settings.audio.volume),
@@ -895,31 +932,45 @@ impl qobject::SettingsModel {
                 }
                 "speed.fps_limit" => index(&FpsLimit::ALL, &emu_core.settings.speed.fps_limit),
                 "speed.frameskip" => index(&Frameskip::all(), &emu_core.settings.speed.frameskip),
-                "speed.ff.ratio" => index(&FastForward::choices(), &emu_core.settings.speed.fast_forward.ratio),
-                "speed.rewind.interval" => {
-                    index(&RewindSettings::INTERVALS_MS, &emu_core.settings.speed.rewind.interval_ms)
-                }
-                "speed.rewind.memory" => {
-                    index(&RewindSettings::MEMORY_SIZES_MB, &emu_core.settings.speed.rewind.memory_mb)
-                }
+                "speed.ff.ratio" => index(
+                    &FastForward::choices(),
+                    &emu_core.settings.speed.fast_forward.ratio,
+                ),
+                "speed.rewind.interval" => index(
+                    &RewindSettings::INTERVALS_MS,
+                    &emu_core.settings.speed.rewind.interval_ms,
+                ),
+                "speed.rewind.memory" => index(
+                    &RewindSettings::MEMORY_SIZES_MB,
+                    &emu_core.settings.speed.rewind.memory_mb,
+                ),
                 "turbo.rate" => i32::from(
-                    emu_core.settings.speed.turbo_per_second.clamp(turbo::MIN_PRESSES, turbo::MAX_PRESSES)
+                    emu_core
+                        .settings
+                        .speed
+                        .turbo_per_second
+                        .clamp(turbo::MIN_PRESSES, turbo::MAX_PRESSES)
                         - turbo::MIN_PRESSES,
                 ),
                 // The turbo mode and button belong to the port being edited.
                 "turbo.mode" | "turbo.button" => {
                     let player = emu_core.settings.controls.player(self.port());
                     match key_id.as_str() {
-                        "turbo.mode" => {
-                            index(&TurboMode::ALL, &player.map(|j| j.turbo).unwrap_or_default())
-                        }
+                        "turbo.mode" => index(
+                            &TurboMode::ALL,
+                            &player.map(|j| j.turbo).unwrap_or_default(),
+                        ),
                         _ => {
-                            let button = player.map(|j| j.turbo_button.as_str()).unwrap_or_default();
+                            let button =
+                                player.map(|j| j.turbo_button.as_str()).unwrap_or_default();
                             index(&turbo::PULSABLE, &button)
                         }
                     }
                 }
-                "speed.ff.mode" => index(&ShortcutMode::ALL, &emu_core.settings.speed.fast_forward.mode),
+                "speed.ff.mode" => index(
+                    &ShortcutMode::ALL,
+                    &emu_core.settings.speed.fast_forward.mode,
+                ),
                 _ => {
                     eprintln!("unknown setting: {key_id}");
                     return QVariant::default();
@@ -960,7 +1011,8 @@ impl qobject::SettingsModel {
                     }
                 }
                 "biblioteca" => {
-                    emu_core.settings.library = choice(&LibraryMode::ALL, number).unwrap_or_default();
+                    emu_core.settings.library =
+                        choice(&LibraryMode::ALL, number).unwrap_or_default();
                 }
                 // The names no longer come from the Z-Wheel, or come back to it: the list is
                 // rebuilt, and the folder is not scanned again.
@@ -999,7 +1051,8 @@ impl qobject::SettingsModel {
                     } else {
                         graphics.anisotropic = choice(&ANISOTROPIC, number).unwrap_or(1);
                     }
-                    let (samples, level) = (graphics.antialias as usize, graphics.anisotropic as usize);
+                    let (samples, level) =
+                        (graphics.antialias as usize, graphics.anisotropic as usize);
                     emu_core.with_session(|session| session.set_enhancements(samples, level));
                 }
                 // Applies right away: the next draw already comes out with or without fog.
@@ -1026,7 +1079,8 @@ impl qobject::SettingsModel {
                 }
                 "speed.ff.ratio" => {
                     emu_core.settings.speed.fast_forward.ratio =
-                        choice(&FastForward::choices(), number).unwrap_or(FastForward::default().ratio);
+                        choice(&FastForward::choices(), number)
+                            .unwrap_or(FastForward::default().ratio);
                 }
                 "speed.ff.mode" => {
                     emu_core.settings.speed.fast_forward.mode =
@@ -1037,12 +1091,14 @@ impl qobject::SettingsModel {
                         choice(&RewindSettings::INTERVALS_MS, number).unwrap_or(1000);
                 }
                 "speed.rewind.memory" => {
-                    emu_core.settings.speed.rewind.memory_mb = choice(&RewindSettings::MEMORY_SIZES_MB, number)
-                        .unwrap_or(RewindSettings::DEFAULT_MEMORY_MB);
+                    emu_core.settings.speed.rewind.memory_mb =
+                        choice(&RewindSettings::MEMORY_SIZES_MB, number)
+                            .unwrap_or(RewindSettings::DEFAULT_MEMORY_MB);
                 }
                 "turbo.rate" => {
-                    emu_core.settings.speed.turbo_per_second =
-                        (number.max(0) as u8).saturating_add(turbo::MIN_PRESSES).min(turbo::MAX_PRESSES);
+                    emu_core.settings.speed.turbo_per_second = (number.max(0) as u8)
+                        .saturating_add(turbo::MIN_PRESSES)
+                        .min(turbo::MAX_PRESSES);
                 }
                 "turbo.mode" => {
                     emu_core.settings.controls.player_mut(port).turbo =
@@ -1050,7 +1106,9 @@ impl qobject::SettingsModel {
                 }
                 "turbo.button" => {
                     emu_core.settings.controls.player_mut(port).turbo_button =
-                        choice(&turbo::PULSABLE, number).unwrap_or(turbo::DEFAULT_BUTTON).to_string();
+                        choice(&turbo::PULSABLE, number)
+                            .unwrap_or(turbo::DEFAULT_BUTTON)
+                            .to_string();
                 }
                 // Changing the volume with the game open has to apply right away, not only on the
                 // next opening.
@@ -1058,7 +1116,10 @@ impl qobject::SettingsModel {
                     if key_id == "audio.volume" {
                         emu_core.settings.audio.volume = number.clamp(0, 100) as u8;
                     }
-                    let (enabled, volume) = (emu_core.settings.audio.enabled, emu_core.settings.audio.volume);
+                    let (enabled, volume) = (
+                        emu_core.settings.audio.enabled,
+                        emu_core.settings.audio.volume,
+                    );
                     emu_core.with_session(|session| {
                         session.set_audio(enabled, volume);
                     });
@@ -1085,25 +1146,35 @@ impl qobject::SettingsModel {
                 "tema" => {
                     let language = catalog.current();
                     std::iter::once(catalog.get("settings.theme.system").to_string())
-                        .chain(emu_core.themes.iter().map(|theme| theme.name(language).to_string()))
+                        .chain(
+                            emu_core
+                                .themes
+                                .iter()
+                                .map(|theme| theme.name(language).to_string()),
+                        )
                         .collect()
                 }
-                "graphics.janela" | "graphics.janela_do_jogo" => {
-                    WindowMode::ALL.iter().map(|m| catalog.get(m.key_id()).to_string()).collect()
-                }
-                "graphics.scaling" => {
-                    Scaling::ALL.iter().map(|e| catalog.get(e.key()).to_string()).collect()
-                }
-                "graphics.proporcao" => {
-                    AspectRatio::ALL.iter().map(|p| catalog.get(p.key_id()).to_string()).collect()
-                }
+                "graphics.janela" | "graphics.janela_do_jogo" => WindowMode::ALL
+                    .iter()
+                    .map(|m| catalog.get(m.key_id()).to_string())
+                    .collect(),
+                "graphics.scaling" => Scaling::ALL
+                    .iter()
+                    .map(|e| catalog.get(e.key()).to_string())
+                    .collect(),
+                "graphics.proporcao" => AspectRatio::ALL
+                    .iter()
+                    .map(|p| catalog.get(p.key_id()).to_string())
+                    .collect(),
                 "graphics.resolucao_interna" => (1..=6u8).map(resolution_label).collect(),
-                "speed.fps_limit" => {
-                    FpsLimit::ALL.iter().map(|l| catalog.get(l.key_id()).to_string()).collect()
-                }
-                "atualizacoes.canal" => {
-                    UpdateChannel::ALL.iter().map(|c| catalog.get(c.key_id()).to_string()).collect()
-                }
+                "speed.fps_limit" => FpsLimit::ALL
+                    .iter()
+                    .map(|l| catalog.get(l.key_id()).to_string())
+                    .collect(),
+                "atualizacoes.canal" => UpdateChannel::ALL
+                    .iter()
+                    .map(|c| catalog.get(c.key_id()).to_string())
+                    .collect(),
                 "speed.frameskip" => Frameskip::all()
                     .into_iter()
                     .map(|f| settings::frameskip_label(f, catalog))
@@ -1115,22 +1186,26 @@ impl qobject::SettingsModel {
                         n => format!("{n}x"),
                     })
                     .collect(),
-                "speed.ff.mode" => {
-                    ShortcutMode::ALL.iter().map(|m| catalog.get(m.key_id()).to_string()).collect()
-                }
-                "turbo.mode" => {
-                    TurboMode::ALL.iter().map(|m| catalog.get(m.key_id()).to_string()).collect()
-                }
+                "speed.ff.mode" => ShortcutMode::ALL
+                    .iter()
+                    .map(|m| catalog.get(m.key_id()).to_string())
+                    .collect(),
+                "turbo.mode" => TurboMode::ALL
+                    .iter()
+                    .map(|m| catalog.get(m.key_id()).to_string())
+                    .collect(),
                 "speed.rewind.interval" => RewindSettings::INTERVALS_MS
                     .iter()
                     .map(|&ms| match ms % 1000 {
-                        0 => catalog.format("speed.rewind.every_s", &[("n", &(ms / 1000).to_string())]),
+                        0 => catalog
+                            .format("speed.rewind.every_s", &[("n", &(ms / 1000).to_string())]),
                         _ => catalog.format("speed.rewind.every_ms", &[("n", &ms.to_string())]),
                     })
                     .collect(),
-                "speed.rewind.memory" => {
-                    RewindSettings::MEMORY_SIZES_MB.iter().map(|mb| format!("{mb} MB")).collect()
-                }
+                "speed.rewind.memory" => RewindSettings::MEMORY_SIZES_MB
+                    .iter()
+                    .map(|mb| format!("{mb} MB"))
+                    .collect(),
                 "turbo.button" => turbo::PULSABLE
                     .iter()
                     .map(|b| catalog.get(&format!("button.{b}")).to_string())
@@ -1138,12 +1213,14 @@ impl qobject::SettingsModel {
                 "turbo.rate" => (turbo::MIN_PRESSES..=turbo::MAX_PRESSES)
                     .map(|n| catalog.format("turbo.rate.value", &[("n", &n.to_string())]))
                     .collect(),
-                "graphics.antialias" => {
-                    ANTIALIAS.iter().map(|&n| level_label(n, "MSAA", off)).collect()
-                }
-                "graphics.anisotropico" => {
-                    ANISOTROPIC.iter().map(|&n| level_label(n, "AF", off)).collect()
-                }
+                "graphics.antialias" => ANTIALIAS
+                    .iter()
+                    .map(|&n| level_label(n, "MSAA", off))
+                    .collect(),
+                "graphics.anisotropico" => ANISOTROPIC
+                    .iter()
+                    .map(|&n| level_label(n, "AF", off))
+                    .collect(),
                 _ => Vec::new(),
             }
         });
@@ -1252,7 +1329,9 @@ impl qobject::SettingsModel {
     pub fn choose_z_wheel(mut self: Pin<&mut Self>, dir: bool) {
         let chosen = match dir {
             true => rfd::FileDialog::new().pick_folder(),
-            false => rfd::FileDialog::new().add_filter("Z-Wheel", &["zip", "mod"]).pick_file(),
+            false => rfd::FileDialog::new()
+                .add_filter("Z-Wheel", &["zip", "mod"])
+                .pick_file(),
         };
         if let Some(path) = chosen {
             self.as_mut().point_to_z_wheel(path);
@@ -1272,8 +1351,10 @@ impl qobject::SettingsModel {
         self.with(|emu_core| {
             let catalog = &emu_core.catalog;
             QString::from(&match (&emu_core.z_wheel, &emu_core.zwheel_metadata) {
-                (Some(_), Some(zwheel_metadata)) => catalog
-                    .format("settings.z_wheel.found", &[("count", &zwheel_metadata.len().to_string())]),
+                (Some(_), Some(zwheel_metadata)) => catalog.format(
+                    "settings.z_wheel.found",
+                    &[("count", &zwheel_metadata.len().to_string())],
+                ),
                 (Some(_), None) => catalog.get("settings.z_wheel.found_no_art").to_string(),
                 (None, _) => catalog.get("settings.z_wheel.not_found").to_string(),
             })
@@ -1285,7 +1366,13 @@ impl qobject::SettingsModel {
     }
 
     pub fn roms_dir_missing(&self) -> bool {
-        self.with(|emu_core| emu_core.settings.roms_dir.as_ref().is_some_and(|p| !p.is_dir()))
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .roms_dir
+                .as_ref()
+                .is_some_and(|p| !p.is_dir())
+        })
     }
 
     pub fn check_for_updates(self: Pin<&mut Self>) {
@@ -1304,7 +1391,9 @@ impl qobject::SettingsModel {
                 (Some(Response::NewVersion(release)), _) => {
                     catalog.format("settings.updates.new", &[("version", &release.version)])
                 }
-                (Some(Response::UpToDate), _) => catalog.get("settings.updates.up_to_date").to_string(),
+                (Some(Response::UpToDate), _) => {
+                    catalog.get("settings.updates.up_to_date").to_string()
+                }
                 (Some(Response::Failed(reason)), _) => {
                     catalog.format("settings.updates.failed", &[("reason", reason)])
                 }
@@ -1336,7 +1425,11 @@ impl qobject::SettingsModel {
     pub fn settings_location(&self) -> QString {
         self.with(|emu_core| {
             let path = settings::settings_path().display().to_string();
-            QString::from(&emu_core.catalog.format("settings.saved_at", &[("path", &path)]))
+            QString::from(
+                &emu_core
+                    .catalog
+                    .format("settings.saved_at", &[("path", &path)]),
+            )
         })
     }
 
@@ -1419,7 +1512,9 @@ impl qobject::SettingsModel {
 /// The controls tab, about the port being edited.
 impl qobject::SettingsModel {
     fn port(&self) -> usize {
-        usize::try_from(*self.edited_port()).unwrap_or(0).min(zeebx::input::PORTS - 1)
+        usize::try_from(*self.edited_port())
+            .unwrap_or(0)
+            .min(zeebx::input::PORTS - 1)
     }
 
     /// The port's controller right now, with this window's keyboard.
@@ -1451,7 +1546,13 @@ impl qobject::SettingsModel {
 
     pub fn port_enabled(&self) -> bool {
         let port = self.port();
-        self.with(|emu_core| emu_core.settings.controls.player(port).is_some_and(|j| j.enabled))
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .controls
+                .player(port)
+                .is_some_and(|j| j.enabled)
+        })
     }
 
     pub fn set_port_enabled(mut self: Pin<&mut Self>, enabled: bool) {
@@ -1487,7 +1588,12 @@ impl qobject::SettingsModel {
     fn controller_names(emu_core: &emu_core::Core, port: usize) -> Vec<String> {
         let mut names = emu_core.host_input.gamepads.names();
         names.extend((0..emu_core.host_input.wiimotes.count()).map(Wiimotes::name));
-        let configured = emu_core.settings.controls.player(port).and_then(|j| j.device.clone());
+        names.extend((0..emu_core.host_input.real_boomerangs.count()).map(RealBoomerangs::name));
+        let configured = emu_core
+            .settings
+            .controls
+            .player(port)
+            .and_then(|j| j.device.clone());
         if let Some(configured) = configured.filter(|name| !names.contains(name)) {
             names.push(configured);
         }
@@ -1507,11 +1613,19 @@ impl qobject::SettingsModel {
     pub fn current_controller(&self) -> i32 {
         let port = self.port();
         self.with(|emu_core| {
-            let Some(device) = emu_core.settings.controls.player(port).and_then(|j| j.device.clone()) else {
+            let Some(device) = emu_core
+                .settings
+                .controls
+                .player(port)
+                .and_then(|j| j.device.clone())
+            else {
                 return 0;
             };
             let names = Self::controller_names(emu_core, port);
-            names.iter().position(|name| *name == device).map_or(0, |i| i as i32 + 1)
+            names
+                .iter()
+                .position(|name| *name == device)
+                .map_or(0, |i| i as i32 + 1)
         })
     }
 
@@ -1519,8 +1633,66 @@ impl qobject::SettingsModel {
         let port = self.port();
         self.with(|emu_core| {
             let names = Self::controller_names(emu_core, port);
-            let device = usize::try_from(index - 1).ok().and_then(|i| names.get(i).cloned());
-            emu_core.settings.controls.player_mut(port).switch_controller(device);
+            let device = usize::try_from(index - 1)
+                .ok()
+                .and_then(|i| names.get(i).cloned());
+            emu_core
+                .settings
+                .controls
+                .player_mut(port)
+                .switch_controller(device);
+        });
+        self.as_mut().controls_changed();
+    }
+
+    pub fn real_boomerang_mode(&self) -> bool {
+        let port = self.port();
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .controls
+                .player(port)
+                .and_then(|j| j.device.as_deref())
+                .is_some_and(|name| RealBoomerangs::index_of_name(name).is_some())
+        })
+    }
+
+    pub fn real_boomerang_available(&self) -> bool {
+        self.with(|emu_core| emu_core.host_input.real_boomerangs.count() > 0)
+    }
+
+    pub fn set_real_boomerang_mode(mut self: Pin<&mut Self>, enabled: bool) {
+        let port = self.port();
+        self.with(|emu_core| {
+            if enabled {
+                let count = emu_core.host_input.real_boomerangs.count();
+                if count == 0 {
+                    return;
+                }
+                let index = (0..count)
+                    .find(|&i| {
+                        emu_core
+                            .host_input
+                            .real_boomerangs
+                            .state(i)
+                            .is_some_and(|state| !state.permission_denied)
+                    })
+                    .unwrap_or(0);
+                let device = RealBoomerangs::name(index);
+                let player = emu_core.settings.controls.player_mut(port);
+                if player.device.as_deref() != Some(device.as_str()) {
+                    player.switch_controller(Some(device));
+                }
+            } else {
+                let player = emu_core.settings.controls.player_mut(port);
+                if player
+                    .device
+                    .as_deref()
+                    .is_some_and(|name| RealBoomerangs::index_of_name(name).is_some())
+                {
+                    player.switch_controller(None);
+                }
+            }
         });
         self.as_mut().controls_changed();
     }
@@ -1552,7 +1724,11 @@ impl qobject::SettingsModel {
                 .unwrap_or_default();
             QString::from(&match origins.is_empty() {
                 true => emu_core.catalog.get("controls.unbound").to_string(),
-                false => origins.iter().map(Source::label).collect::<Vec<_>>().join(", "),
+                false => origins
+                    .iter()
+                    .map(Source::label)
+                    .collect::<Vec<_>>()
+                    .join(", "),
             })
         })
     }
@@ -1576,7 +1752,13 @@ impl qobject::SettingsModel {
 
     pub fn clear_button(mut self: Pin<&mut Self>, button: &QString) {
         let (port, button) = (self.port(), String::from(button));
-        self.with(|emu_core| emu_core.settings.controls.player_mut(port).clear_entry(&button));
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .controls
+                .player_mut(port)
+                .clear_entry(&button)
+        });
         self.as_mut().controls_changed();
     }
 
@@ -1586,7 +1768,10 @@ impl qobject::SettingsModel {
             let Some(name) = super::bridge::qt_key_name(code, &text) else {
                 return;
             };
-            self.as_mut().rust_mut().key_names.insert(code, name.clone());
+            self.as_mut()
+                .rust_mut()
+                .key_names
+                .insert(code, name.clone());
             name
         } else {
             let stored = self.as_mut().rust_mut().key_names.remove(&code);
@@ -1618,13 +1803,7 @@ impl qobject::SettingsModel {
                         return;
                     };
                     let modifiers = super::bridge::qt_modifiers(modifiers);
-                    self.as_mut().set_combo(
-                        which,
-                        KeyCombo {
-                            key,
-                            modifiers,
-                        },
-                    );
+                    self.as_mut().set_combo(which, KeyCombo { key, modifiers });
                 }
                 None => {
                     let name = key.map(|key| key.name().to_string()).unwrap_or(name);
@@ -1681,7 +1860,11 @@ impl qobject::SettingsModel {
                 };
                 return QString::from(&match origins.is_empty() {
                     true => unbound(),
-                    false => origins.iter().map(Source::label).collect::<Vec<_>>().join(", "),
+                    false => origins
+                        .iter()
+                        .map(Source::label)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                 });
             }
             let keyboard = match which {
@@ -1719,7 +1902,10 @@ impl qobject::SettingsModel {
         };
         rust.capturing = None;
         rust.rejection = None;
-        rust.capture_since = rust.capturing_shortcut.is_some().then(std::time::Instant::now);
+        rust.capture_since = rust
+            .capturing_shortcut
+            .is_some()
+            .then(std::time::Instant::now);
     }
 
     pub fn capturing_shortcut(&self, which: &QString) -> bool {
@@ -1746,7 +1932,8 @@ impl qobject::SettingsModel {
             }
             return;
         }
-        self.as_mut().set_shortcut(which, Source::key(which.fallback()));
+        self.as_mut()
+            .set_shortcut(which, Source::key(which.fallback()));
     }
 
     pub fn default_shortcut(&self, which: &QString) -> QString {
@@ -1786,23 +1973,33 @@ impl qobject::SettingsModel {
             let catalog = &emu_core.catalog;
             if let Some(other) = SHORTCUTS.into_iter().find(|other| {
                 *other != which
-                    && other.controller_sources(&emu_core.settings.shortcuts).contains(&button)
+                    && other
+                        .controller_sources(&emu_core.settings.shortcuts)
+                        .contains(&button)
             }) {
                 return Some(catalog.format(
                     "controls.shortcut.taken_shortcut",
-                    &[("key", &button.label()), ("shortcut", catalog.get(other.key_id()))],
+                    &[
+                        ("key", &button.label()),
+                        ("shortcut", catalog.get(other.key_id())),
+                    ],
                 ));
             }
             // A button also assigned to a Zeebo button works as the shortcut: the same rule as
             // fast-forward and rewind, which warn that the shortcut wins in the game.
-            let warning = owner(&emu_core.settings, |source| *source == button).map(|(port, mapped)| {
-                let mapped = catalog.get(&format!("button.{mapped}")).to_string();
-                let port = (port + 1).to_string();
-                catalog.format(
-                    "controls.shortcut.shared",
-                    &[("key", &button.label()), ("button", &mapped), ("port", &port)],
-                )
-            });
+            let warning =
+                owner(&emu_core.settings, |source| *source == button).map(|(port, mapped)| {
+                    let mapped = catalog.get(&format!("button.{mapped}")).to_string();
+                    let port = (port + 1).to_string();
+                    catalog.format(
+                        "controls.shortcut.shared",
+                        &[
+                            ("key", &button.label()),
+                            ("button", &mapped),
+                            ("port", &port),
+                        ],
+                    )
+                });
             let shortcuts = &mut emu_core.settings.shortcuts;
             // One button per shortcut: assigning another replaces the previous controller
             // binding, while the keyboard key stays as it was.
@@ -1832,7 +2029,12 @@ impl qobject::SettingsModel {
             return QString::default();
         }
         emu_core::with(|emu_core| {
-            match emu_core.host_input.gamepads.last_event().is_some_and(|when| when >= since) {
+            match emu_core
+                .host_input
+                .gamepads
+                .last_event()
+                .is_some_and(|when| when >= since)
+            {
                 true => QString::default(),
                 false => QString::from(emu_core.catalog.get("controls.no_signal")),
             }
@@ -1864,7 +2066,9 @@ impl qobject::SettingsModel {
             };
             if let Some(key) = key {
                 if matches!(key, Key::Escape | Key::P | Key::F11) {
-                    return Some(catalog.format("controls.shortcut.reserved", &[("key", key.name())]));
+                    return Some(
+                        catalog.format("controls.shortcut.reserved", &[("key", key.name())]),
+                    );
                 }
             }
             if let Source::Key { name } = &origin {
@@ -1873,27 +2077,34 @@ impl qobject::SettingsModel {
                 }) {
                     return Some(catalog.format(
                         "controls.shortcut.taken_shortcut",
-                        &[("key", &source_label), ("shortcut", catalog.get(other.key_id()))],
+                        &[
+                            ("key", &source_label),
+                            ("shortcut", catalog.get(other.key_id())),
+                        ],
                     ));
                 }
             }
             if matches!(origin, Source::Button { .. }) {
                 if let Some(other) = SHORTCUTS.into_iter().find(|other| {
                     *other != which
-                        && other.controller_sources(&emu_core.settings.shortcuts).contains(&origin)
+                        && other
+                            .controller_sources(&emu_core.settings.shortcuts)
+                            .contains(&origin)
                 }) {
                     return Some(catalog.format(
                         "controls.shortcut.taken_shortcut",
-                        &[("key", &source_label), ("shortcut", catalog.get(other.key_id()))],
+                        &[
+                            ("key", &source_label),
+                            ("shortcut", catalog.get(other.key_id())),
+                        ],
                     ));
                 }
             }
-            let owner = owner(&emu_core.settings, |source| *source == origin).or_else(|| {
-                match &origin {
+            let owner =
+                owner(&emu_core.settings, |source| *source == origin).or_else(|| match &origin {
                     Source::Key { name } => key_owner(&emu_core.settings, name),
                     _ => None,
-                }
-            });
+                });
             let conflict = owner.map(|(port, button)| {
                 let button = catalog.get(&format!("button.{button}")).to_string();
                 let port = (port + 1).to_string();
@@ -1901,7 +2112,10 @@ impl qobject::SettingsModel {
                     Shortcut::FastForward | Shortcut::Rewind => "controls.shortcut.shared",
                     _ => "controls.shortcut.taken",
                 };
-                catalog.format(key_id, &[("key", &source_label), ("button", &button), ("port", &port)])
+                catalog.format(
+                    key_id,
+                    &[("key", &source_label), ("button", &button), ("port", &port)],
+                )
             });
             if !matches!(which, Shortcut::FastForward | Shortcut::Rewind) && conflict.is_some() {
                 return conflict;
@@ -1991,10 +2205,20 @@ impl qobject::SettingsModel {
             let mut changed = false;
             if let Some(button) = &capturing {
                 let device = controls.player(port).and_then(|j| j.device.clone());
-                // The chosen Wii Remote answers through its own buttons; the others, through gilrs.
-                let origin = match emu_core.host_input.port_wiimote(controls, port) {
-                    Some(wiimote) if device.is_some() => wiimote.first_source(),
-                    _ => emu_core.host_input.gamepads.first_active(device.as_deref(), port),
+                // The chosen real Boomerang or Wii Remote answers through its
+                // own buttons; the others, through gilrs.
+                let origin = if let Some(boomerang) =
+                    emu_core.host_input.port_real_boomerang(controls, port)
+                {
+                    boomerang.first_source()
+                } else {
+                    match emu_core.host_input.port_wiimote(controls, port) {
+                        Some(wiimote) if device.is_some() => wiimote.first_source(),
+                        _ => emu_core
+                            .host_input
+                            .gamepads
+                            .first_active(device.as_deref(), port),
+                    }
                 };
                 // A shortcut's button does not become a Zeebo button, for the same reason as the
                 // key: in the game the shortcut wins. See [`Shortcuts::reserved`].
@@ -2004,17 +2228,32 @@ impl qobject::SettingsModel {
                 match origin {
                     Some(origin) if reserved => {
                         let catalog = &emu_core.catalog;
-                        button_rejection = Some(catalog.format(
-                            "controls.shortcut.is_shortcut",
-                            &[
-                                ("key", &origin.label()),
-                                ("shortcut", catalog.get(shortcut_for_source(&emu_core.settings.shortcuts, &origin).key_id())),
-                            ],
-                        ));
+                        button_rejection = Some(
+                            catalog.format(
+                                "controls.shortcut.is_shortcut",
+                                &[
+                                    ("key", &origin.label()),
+                                    (
+                                        "shortcut",
+                                        catalog.get(
+                                            shortcut_for_source(
+                                                &emu_core.settings.shortcuts,
+                                                &origin,
+                                            )
+                                            .key_id(),
+                                        ),
+                                    ),
+                                ],
+                            ),
+                        );
                         changed = true;
                     }
                     Some(origin) => {
-                        emu_core.settings.controls.player_mut(port).bind_entry(button, origin);
+                        emu_core
+                            .settings
+                            .controls
+                            .player_mut(port)
+                            .bind_entry(button, origin);
                         changed = true;
                     }
                     None => {}
@@ -2043,8 +2282,11 @@ impl qobject::SettingsModel {
                     });
                     match MotionCalibration::from_rest(media) {
                         Some(calibration) => {
-                            emu_core.settings.controls.player_mut(port).motion_calibration =
-                                calibration;
+                            emu_core
+                                .settings
+                                .controls
+                                .player_mut(port)
+                                .motion_calibration = calibration;
                             rejected = Some(false);
                             changed = true;
                         }
@@ -2081,7 +2323,9 @@ impl qobject::SettingsModel {
     pub fn axis(&self, index: i32) -> f64 {
         self.with(|emu_core| {
             let pad = self.pad(emu_core);
-            let value = usize::try_from(index).ok().and_then(|i| pad.axes.get(i).copied());
+            let value = usize::try_from(index)
+                .ok()
+                .and_then(|i| pad.axes.get(i).copied());
             f64::from(value.unwrap_or(0)) / f64::from(AXIS_RANGE)
         })
     }
@@ -2092,13 +2336,21 @@ impl qobject::SettingsModel {
 
     pub fn axis_sources(&self) -> QStringList {
         let is_empty = self.with(|emu_core| emu_core.catalog.get("controls.axis.none").to_string());
-        string_list(std::iter::once(is_empty).chain(gamepads::axis_names().map(String::from)).collect())
+        string_list(
+            std::iter::once(is_empty)
+                .chain(gamepads::axis_names().map(String::from))
+                .collect(),
+        )
     }
 
     pub fn axis_source(&self, axis: &QString) -> i32 {
         let (port, axis) = (self.port(), String::from(axis));
         self.with(|emu_core| {
-            let origin = emu_core.settings.controls.player(port).and_then(|j| j.axes.get(&axis).cloned());
+            let origin = emu_core
+                .settings
+                .controls
+                .player(port)
+                .and_then(|j| j.axes.get(&axis).cloned());
             origin
                 .and_then(|origin| gamepads::axis_names().position(|name| name == origin.name))
                 .map_or(0, |i| i as i32 + 1)
@@ -2109,7 +2361,9 @@ impl qobject::SettingsModel {
         let (port, axis) = (self.port(), String::from(axis));
         self.with(|emu_core| {
             let player = emu_core.settings.controls.player_mut(port);
-            let axis_name = usize::try_from(index - 1).ok().and_then(|i| gamepads::axis_names().nth(i));
+            let axis_name = usize::try_from(index - 1)
+                .ok()
+                .and_then(|i| gamepads::axis_names().nth(i));
             match axis_name {
                 Some(axis_name) => {
                     let inverted = player.axes.get(&axis).is_some_and(|s| s.invert);
@@ -2133,14 +2387,22 @@ impl qobject::SettingsModel {
         let (port, axis) = (self.port(), String::from(axis));
         self.with(|emu_core| {
             let player = emu_core.settings.controls.player(port);
-            player.and_then(|j| j.axes.get(&axis)).is_some_and(|s| s.invert)
+            player
+                .and_then(|j| j.axes.get(&axis))
+                .is_some_and(|s| s.invert)
         })
     }
 
     pub fn invert_axis(mut self: Pin<&mut Self>, axis: &QString, inverted: bool) {
         let (port, axis) = (self.port(), String::from(axis));
         self.with(|emu_core| {
-            if let Some(origin) = emu_core.settings.controls.player_mut(port).axes.get_mut(&axis) {
+            if let Some(origin) = emu_core
+                .settings
+                .controls
+                .player_mut(port)
+                .axes
+                .get_mut(&axis)
+            {
                 origin.invert = inverted;
             }
         });
@@ -2158,7 +2420,13 @@ impl qobject::SettingsModel {
     pub fn set_analog_modifier_percent(mut self: Pin<&mut Self>, percent: i32) {
         let port = self.port();
         let percent = percent.clamp(1, 100) as u8;
-        self.with(|emu_core| emu_core.settings.controls.player_mut(port).analog_modifier_percent = percent);
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .controls
+                .player_mut(port)
+                .analog_modifier_percent = percent
+        });
         self.as_mut().controls_changed();
     }
 
@@ -2214,7 +2482,9 @@ impl qobject::SettingsModel {
     pub fn sensor(&self) -> QString {
         let port = self.port();
         self.with(|emu_core| {
-            let sensor = emu_core.host_input.port_sensor(&emu_core.settings.controls, port);
+            let sensor = emu_core
+                .host_input
+                .port_sensor(&emu_core.settings.controls, port);
             QString::from(&sensor.describe(&emu_core.catalog))
         })
     }
@@ -2222,30 +2492,41 @@ impl qobject::SettingsModel {
     pub fn sensor_lacks_permission(&self) -> bool {
         let port = self.port();
         self.with(|emu_core| {
-            let sensor = emu_core.host_input.port_sensor(&emu_core.settings.controls, port);
-            matches!(sensor, PortSensor::Controller(s) if s.permission_denied)
+            let sensor = emu_core
+                .host_input
+                .port_sensor(&emu_core.settings.controls, port);
+            match sensor {
+                PortSensor::Controller(s) => s.permission_denied,
+                PortSensor::RealBoomerang(b) => b.permission_denied,
+                _ => false,
+            }
         })
     }
 
     pub fn has_reading(&self) -> bool {
         let port = self.port();
         self.with(|emu_core| {
-            emu_core.host_input.raw_port_motion(&emu_core.settings.controls, port).is_some()
+            emu_core
+                .host_input
+                .raw_port_motion(&emu_core.settings.controls, port)
+                .is_some()
         })
     }
 
     pub fn motion_line(&self) -> QString {
         let port = self.port();
         self.with(|emu_core| {
-            let [x, y, z] = emu_core.host_input.port_motion(&emu_core.settings.controls, port);
+            let [x, y, z] = emu_core
+                .host_input
+                .port_motion(&emu_core.settings.controls, port);
             let pad = self.pad(emu_core);
             let names: Vec<&str> = ["up", "down", "left", "right", "b1", "b2", "back"]
                 .into_iter()
                 .filter(|name| Pad::button_by_name(name).is_some_and(|i| pad.is_down(i)))
                 .collect();
-            let wheel_angle = x.atan2(y).to_degrees();
+            let wheel_angle = -x.atan2(y).to_degrees();
             QString::from(&format!(
-                "x {x:+.2}  y {y:+.2}  z {z:+.2} g   ⟲ {wheel_angle:+.0}°  {}",
+                "x {x:+.2}  y {y:+.2}  z {z:+.2} g   ⟳ {wheel_angle:+.0}°  {}",
                 names.join(" ")
             ))
         })
@@ -2257,9 +2538,11 @@ impl qobject::SettingsModel {
             // The steering angle, the same one Crash Nitro Kart computes: gravity in the plane of
             // the face. Lying flat, gravity leaves that plane and the angle turns into noise, so
             // the image only rotates when gravity is actually there.
-            let [x, y, _] = emu_core.host_input.port_motion(&emu_core.settings.controls, port);
+            let [x, y, _] = emu_core
+                .host_input
+                .port_motion(&emu_core.settings.controls, port);
             let in_plane = (x * x + y * y).sqrt();
-            let rotation = x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
+            let rotation = -x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
             f64::from(rotation).to_degrees()
         })
     }
@@ -2294,22 +2577,6 @@ impl qobject::SettingsModel {
                     .host_input
                     .port_motion(&emu_core.settings.controls, port)[2],
             )
-        })
-    }
-
-    pub fn tilt_x(&self) -> f64 {
-        let port = self.port();
-        self.with(|emu_core| {
-            let [_x, y, z] = emu_core.host_input.port_motion(&emu_core.settings.controls, port);
-            f64::from(y.atan2(z).to_degrees())
-        })
-    }
-
-    pub fn tilt_y(&self) -> f64 {
-        let port = self.port();
-        self.with(|emu_core| {
-            let [x, _y, z] = emu_core.host_input.port_motion(&emu_core.settings.controls, port);
-            f64::from(x.atan2(z).to_degrees())
         })
     }
 
@@ -2352,7 +2619,11 @@ impl qobject::SettingsModel {
         let port = self.port();
         self.as_mut().rust_mut().calibrating = None;
         self.with(|emu_core| {
-            emu_core.settings.controls.player_mut(port).motion_calibration = Default::default();
+            emu_core
+                .settings
+                .controls
+                .player_mut(port)
+                .motion_calibration = Default::default();
         });
         self.as_mut().controls_changed();
     }
@@ -2445,6 +2716,10 @@ mod tests {
                 .controller_sources(&shortcuts)
                 .contains(&Source::key("F10"))
         );
-        assert!(Shortcut::Screenshot.controller_sources(&shortcuts).is_empty());
+        assert!(
+            Shortcut::Screenshot
+                .controller_sources(&shortcuts)
+                .is_empty()
+        );
     }
 }

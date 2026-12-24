@@ -580,7 +580,8 @@ look, and that does not fit in a test or in an automated run.
 - `--keys=ms:button[:duration]` moves the **controller**. `--keys=3000:b1,6000:start`.
 - `--key-names=ms:name` delivers AVK **keys**. `--key-names=1000:select,2000:down`.
 - `--boomerang` and `--motion=ms:x:y:z` (in `session`) move a **Boomerang**; `--wiimote` uses
-  the connected Wii Remote. See [20](20-boomerang-and-wii-remote.md).
+  the connected Wii Remote; `--real-boomerang` uses the real Boomerang receiver. See
+  [20](20-boomerang-and-wii-remote.md).
 
 The instant is the game's virtual clock, not the number of loop iterations: an iteration does not
 always last the same. A button stays down if **any** step wants it down now — applying step by

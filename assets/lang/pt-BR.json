@@ -59,6 +59,8 @@
   "controls.boomerang.calibrating": "Calibrando… não mexa no controle.",
   "controls.boomerang.no_device": "Nenhum controle com sensor: o Boomerang fica parado, só com os botões mapeados",
   "controls.boomerang.no_sensor": "{nome} não tem sensor de movimento que o emulador saiba ler: o Boomerang fica parado, só com os botões",
+  "controls.boomerang.real_mode": "Modo Boomerang Real",
+  "controls.boomerang.real_mode_missing": "Nenhum receptor do Boomerang Real detectado (15a2:0003).",
   "controls.boomerang.sensor": "Movimento: {nome}",
   "controls.boomerang.sensor_denied": "{nome}: sem permissão para ler o sensor de movimento",
   "controls.boomerang.sensor_waiting": "{nome} conectado, esperando o sensor de movimento",

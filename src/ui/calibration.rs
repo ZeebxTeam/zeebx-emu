@@ -14,6 +14,7 @@ struct Warning {
     /// The latest readings, to tell whether the controller is still.
     recent: VecDeque<[f32; 3]>,
     still_since: Option<Instant>,
+    still: bool,
     completed_at: Option<Instant>,
 }
 
@@ -32,6 +33,7 @@ impl Warning {
             opened_at: now,
             recent: VecDeque::new(),
             still_since: None,
+            still: false,
             completed_at: None,
         }
     }
@@ -44,11 +46,20 @@ impl Warning {
         self.recent.push_back(reading);
         let stopped = self.recent.len() == Self::READINGS
             && (0..3).all(|axis| {
-                let (smallest, largest) = self.recent.iter().fold((f32::MAX, f32::MIN), |(a, b), l| {
-                    (a.min(l[axis]), b.max(l[axis]))
-                });
-                largest - smallest < Self::TOLERANCE
+                let (smallest, largest) =
+                    self.recent.iter().fold((f32::MAX, f32::MIN), |(a, b), l| {
+                        (a.min(l[axis]), b.max(l[axis]))
+                    });
+                // Hysteresis: leaving "still" takes a little more movement than entering it, so
+                // sensor jitter does not flicker the notice. The game still has the final word.
+                let limit = if self.still {
+                    Self::TOLERANCE * 1.8
+                } else {
+                    Self::TOLERANCE
+                };
+                largest - smallest < limit
             });
+        self.still = stopped;
         match (stopped, self.still_since) {
             (true, None) => self.still_since = Some(now),
             (false, _) => self.still_since = None,
@@ -146,7 +157,7 @@ impl Calibration {
         }
         let [x, y, _] = motion;
         let in_plane = (x * x + y * y).sqrt();
-        let wheel_angle = x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
+        let wheel_angle = -x.atan2(y) * ((in_plane - 0.3) / 0.4).clamp(0.0, 1.0);
         let done = warning.completed_at.is_some();
         let status = match (has_sensor, stopped) {
             _ if done => None,
@@ -173,8 +184,15 @@ mod tests {
     fn the_notice_opens_when_calibration_starts() {
         let now = Instant::now();
         let mut calibration = Calibration::default();
-        assert_eq!(calibration.frame((0, 0), Some((REST, true)), true, now), None);
-        assert!(calibration.frame((1, 0), Some((REST, true)), true, now).is_some());
+        assert_eq!(
+            calibration.frame((0, 0), Some((REST, true)), true, now),
+            None
+        );
+        assert!(
+            calibration
+                .frame((1, 0), Some((REST, true)), true, now)
+                .is_some()
+        );
 
         let mut off = Calibration::default();
         assert_eq!(off.frame((1, 0), Some((REST, true)), false, now), None);
@@ -199,7 +217,10 @@ mod tests {
         let view = calibration.frame((1, 1), Some((REST, true)), true, completed);
         assert_eq!(view.map(|v| (v.done, v.status)), Some((true, None)));
         let after = completed + Warning::SETTLE + Warning::HOLD + Duration::from_millis(1);
-        assert_eq!(calibration.frame((1, 1), Some((REST, true)), true, after), None);
+        assert_eq!(
+            calibration.frame((1, 1), Some((REST, true)), true, after),
+            None
+        );
     }
 
     /// Without a Boomerang port there is no notice, even with a calibration running.
