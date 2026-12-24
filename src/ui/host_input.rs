@@ -360,11 +360,9 @@ impl DesktopInput {
     /// The sign of X was set by hand, in Crash Nitro Kart: with the Boomerang's X opposite to the
     /// Wii Remote's Y, turning the wheel to the right took the kart to the left.
     ///
-    /// Nintendo controllers also swap X and Y. `hid-nintendo` reports the Pro Controller's length
-    /// on Y: upright, facing the player, gravity fell on the Boomerang's X, and the preview rotated
-    /// ninety degrees to the right. And the sign is the opposite of the Wii Remote's: with Y passed
-    /// as it came, turning left took the kart to the right. The other controllers pass straight
-    /// through until someone measures them.
+    /// The measured frames live in [`MotionFrame`] and [`to_boomerang`]: Sony `[x, -z, y]`,
+    /// Nintendo `[-y, x, z]`, Wii Remote `[kernel_y, -kernel_x, kernel_z]`, real receiver identity.
+    /// Other families pass straight through until someone measures them.
     pub fn port_motion(&self, controls: &Controls, port: usize) -> [f32; 3] {
         let sensor = self.port_sensor(controls, port);
         let Some(raw) = sensor.acceleration() else {

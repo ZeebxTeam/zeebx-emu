@@ -229,8 +229,10 @@ Falta:
 **Medido:** os testes do núcleo e do standalone passam, com e sem `ui-qt` (a única falha,
 `video::gpu::tests::save_state_recria_texturas_e_a_segunda_unidade`, falha igual no HEAD limpo e
 não é desta mudança); na janela Qt, Crash Nitro Kart pela placa, Pac-Mania em software e a Z-Wheel
-pela placa rodam. **Não conferido:** o Boomerang pela janela Qt — um Wii Remote ou um controle com
-sensor na porta de Boomerang, no Crash Nitro Kart. **Conferido à mão**, nas duas janelas: a Z-Wheel lançando um jogo, o jogo
+pela placa rodam. **Conferido à mão** pela janela Qt: a porta Boomerang com DualShock 3,
+DualShock 4 e Switch Pro Controller (Rolimã e o emulador de Game Boy experimental com Kirby Tilt
+'n' Tumble). **Não conferidos** pela janela Qt: o Wii Remote (não havia pareamento Bluetooth
+disponível neste host) e o Crash Nitro Kart. **Conferido à mão**, nas duas janelas: a Z-Wheel lançando um jogo, o jogo
 voltando para ela pelo menu, e o jogo aberto pela biblioteca fechando a janela ao sair.
 
 ### 2 — Estrutura Qt ao lado do egui

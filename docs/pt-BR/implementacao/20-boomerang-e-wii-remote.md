@@ -163,8 +163,7 @@ iguais. Os controles se seguram na pegada normal, que já é a de volante. O `hi
 comprimento do Pro Controller no Y, como o Wii Remote: com os eixos passando direto, o controle em
 pé, de frente para o jogador, girava a prévia noventa graus para a direita. Os controles da
 Nintendo (VID `057e`) trocam X e Y, e com o sentido do X oposto ao do Wii Remote (`[-y, x, z]`):
-com o Y passando como veio, virar para a esquerda levava o kart para a direita. Os outros passam
-direto até alguém medir.
+com o Y passando como veio, virar para a esquerda levava o kart para a direita. As outras famílias passam direto até alguém medir.
 
 **O nó do sensor costuma vir sem permissão.** O udev dá acesso ao usuário da sessão (`uaccess`) ao
 que marca como joystick, e o sensor é marcado como acelerômetro: aqui o `event23` do Pro
@@ -198,7 +197,40 @@ controle escolhido.
 ## 7. Ferramentas
 
 - `zeebx wiimote [--seconds=N]` mostra o controle ao vivo.
+- `zeebx boomerang [--seconds=N]` mostra o receptor Boomerang real ao vivo.
 - `zeebx controles` lista o sensor de cada controle, com a aceleração ou o aviso de permissão.
 - `zeebx sessao <zip> --boomerang` põe um Boomerang na porta 1; `--movimento=ms:x:y:z,...` diz a
-  aceleração a partir de cada instante, em g; `--wiimote` usa o Wii Remote conectado.
+  aceleração a partir de cada instante, em g; `--wiimote` usa o Wii Remote conectado;
+  `--real-boomerang` usa o receptor real.
 - `zeebx run <zip> --portas=boomerang` para rastrear o `IHID` com `--trace=HID`.
+
+## 8. O receptor real
+
+O receptor Freescale/TecToy (`15a2:0003`) é um dispositivo HID com relatório de entrada de 10
+bytes. Ao ser aberto pela primeira vez, fica silencioso até o envio do relatório de ativação de
+saída da console, de 7 bytes: `00 78 00 03 00 00 00` (os valores `Rumble(0x300, 0x7800)` dos
+jogos, em little-endian). O descritor não tem relatórios numerados e o receptor não tem endpoint
+OUT, então o fallback de `hidraw` do Linux trata o primeiro byte de uma escrita como número de
+relatório; a escrita precisa ter 8 bytes com um zero à frente: `00 00 78 00 03 00 00 00`. Mandar os
+7 bytes direto faz o kernel emitir `SET_REPORT` com número de relatório `0x78`, e o receptor não
+responde.
+
+Depois da ativação, os bytes 0–2 são o acelerômetro X/Y/Z (centro `0x80`, cerca de 45,3 unidades
+brutas por g), o byte 3 é o byte de botões invertido, os bytes 4–6 são metadados de jogador/tipo e
+o contador, e os bytes 8–9 são o hat e os 12 botões HID genéricos. O X/Y/Z do Boomerang real já está
+no referencial do Boomerang do emulador (X = comprimento, Z = normal da face), então passa direto;
+os botões mapeiam para `Boomerang1`, `Boomerang2`, `BoomerangHome` e o direcional. Na tela de
+controles o receptor aparece como `Real Boomerang 1`. A visualização 2D de direção gira no sentido
+horário à direita (o sinal antigo era invertido) e, ao lado, `Boomerang3D.qml` desenha um sólido 3D
+extrudado da mesma silhueta, com a textura na face superior. O vetor de gravidade o orienta: deitado
+com a face para cima sobre a mesa, aparece deitado; segurado como volante, levanta e inclina com o
+movimento real. Numa porta cujo dispositivo da console é `Boomerang`, a caixa `Real Boomerang mode`
+escolhe o primeiro receptor (preferindo um legível) e desmarcá-la devolve a porta só ao teclado;
+escolher `Real Boomerang 1` na lista de controles faz o mesmo.
+
+O nó hidraw normalmente é `0600 root:root`. A ação "Liberar o sensor" grava tanto a regra evdev do
+acelerômetro quanto a regra hidraw de `15a2:0003`; até aplicá-la, `PortSensor::describe` e
+`zeebx controles` mostram o aviso de permissão e a regra. A caixa `Real Boomerang mode` fica
+habilitada sempre que um receptor é detectado, inclusive um cujo hidraw não tem permissão: marcar
+mostra o aviso e a ação de liberar, então um receptor ilegível não esconde mais o caminho para
+corrigir a permissão.
