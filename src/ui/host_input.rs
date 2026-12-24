@@ -46,6 +46,19 @@ pub enum MotionFrame {
     Unknown,
 }
 
+impl MotionFrame {
+    /// A short label for diagnostics, naming the measured mapping.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Boomerang => "Boomerang (identity)",
+            Self::WiiRemote => "Wii Remote [y, -x, z]",
+            Self::Sony => "Sony [x, -z, y]",
+            Self::Nintendo => "Nintendo [-y, x, z]",
+            Self::Unknown => "unknown (pass-through)",
+        }
+    }
+}
+
 /// One place to turn any device frame into the Boomerang frame.
 ///
 /// **Every entry is a signed permutation with determinant `+1`.** Swapping two axes without
@@ -115,6 +128,22 @@ impl PortSensor {
             Self::Wiimote(wiimote) if wiimote.with_accelerometer => Some(wiimote.acceleration),
             Self::Controller(sensor) if sensor.has_reading => Some(sensor.acceleration),
             _ => None,
+        }
+    }
+
+    /// Why the sensor has no reading, for the diagnostics.
+    pub fn state_label(&self) -> &'static str {
+        match self {
+            Self::RealBoomerang(b) if b.permission_denied => "permission denied",
+            Self::RealBoomerang(b) if b.with_accelerometer => "reading",
+            Self::RealBoomerang(_) => "no reading yet",
+            Self::Wiimote(w) if w.with_accelerometer => "reading",
+            Self::Wiimote(_) => "no reading yet",
+            Self::Controller(s) if s.permission_denied => "permission denied",
+            Self::Controller(s) if s.has_reading => "reading",
+            Self::Controller(_) => "no reading yet",
+            Self::NoSensor(_) => "no sensor on this controller",
+            Self::Off => "no controller",
         }
     }
 }
@@ -390,6 +419,38 @@ impl DesktopInput {
         [x, y, z]
     }
 
+    /// One-line diagnostic of a port's motion path, for `zeebx controls`: the frame mapping,
+    /// driver raw g, oriented pre-calibration g, mapped+gain output, calibration bias/scale
+    /// markers, gain and the sensor state/reason.
+    pub fn port_motion_diagnostic(&self, controls: &Controls, port: usize) -> String {
+        let player = controls.player(port);
+        let sensor = self.port_sensor(controls, port);
+        let frame = frame_for_sensor(&sensor).name();
+        let driver = sensor.acceleration();
+        let raw = self.raw_port_motion(controls, port);
+        let mapped = self.port_motion(controls, port);
+        let calibration = player.map_or_else(MotionCalibration::default, |p| p.motion_calibration);
+        let gain = player.map_or(100, |p| p.motion_gain_percent);
+        let vector = |name: &str, value: Option<[f32; 3]>| match value {
+            Some([x, y, z]) => format!("{name} [{x:+.2} {y:+.2} {z:+.2}] g"),
+            None => format!("{name} none"),
+        };
+        format!(
+            "frame {frame}; {}; {}; mapped [{:+.2} {:+.2} {:+.2}] g; bias [{:+} {:+} {:+}] mg; scale {} mg/g; calibration units {} mg/g; gain {gain}%; state {}",
+            vector("driver", driver),
+            vector("raw", raw),
+            mapped[0],
+            mapped[1],
+            mapped[2],
+            calibration.zero_mg[0],
+            calibration.zero_mg[1],
+            calibration.zero_mg[2],
+            calibration.scale_mg,
+            calibration.units_per_g_mg,
+            sensor.state_label(),
+        )
+    }
+
     /// The motion of all ports, in their order.
     pub fn motions(&self, controls: &Controls) -> [[f32; 3]; PORTS] {
         std::array::from_fn(|port| self.port_motion(controls, port))
@@ -491,4 +552,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_motion_frame_diagnostic_names_the_mappings() {
+        assert_eq!(MotionFrame::Boomerang.name(), "Boomerang (identity)");
+        assert_eq!(MotionFrame::WiiRemote.name(), "Wii Remote [y, -x, z]");
+        assert_eq!(MotionFrame::Sony.name(), "Sony [x, -z, y]");
+        assert_eq!(MotionFrame::Nintendo.name(), "Nintendo [-y, x, z]");
+        assert_eq!(MotionFrame::Unknown.name(), "unknown (pass-through)");
+    }
 }

@@ -198,7 +198,9 @@ controle escolhido.
 
 - `zeebx wiimote [--seconds=N]` mostra o controle ao vivo.
 - `zeebx boomerang [--seconds=N]` mostra o receptor Boomerang real ao vivo.
-- `zeebx controles` lista o sensor de cada controle, com a aceleração ou o aviso de permissão.
+- `zeebx controles` lista o sensor de cada controle, com a aceleração ou o aviso de permissão, e
+  uma linha de diagnóstico de movimento por porta: frame, g do driver/bruto/mapeado, viés, escala,
+  ganho e estado do sensor.
 - `zeebx sessao <zip> --boomerang` põe um Boomerang na porta 1; `--movimento=ms:x:y:z,...` diz a
   aceleração a partir de cada instante, em g; `--wiimote` usa o Wii Remote conectado;
   `--real-boomerang` usa o receptor real.

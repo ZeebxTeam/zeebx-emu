@@ -219,7 +219,8 @@ mapping the first time the emulator opens. The fixed table remained for the Wii 
 - `zeebx wiimote [--seconds=N]` shows the controller live.
 - `zeebx boomerang [--seconds=N]` shows the real Boomerang receiver live.
 - `zeebx controls` lists each controller's sensor, with the acceleration or the permission
-  warning.
+  warning, plus one motion diagnostic line per port: frame mapping, driver/raw/mapped g, bias,
+  scale, gain and sensor state.
 - `zeebx session <zip> --boomerang` puts a Boomerang on port 1; `--motion=ms:x:y:z,...` gives the
   acceleration from each instant on, in g; `--wiimote` uses the connected Wii Remote;
   `--real-boomerang` uses the real receiver.
