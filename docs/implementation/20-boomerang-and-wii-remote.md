@@ -93,8 +93,8 @@ CNK says to hold the Boomerang lying flat, with both hands and the face toward t
 it like a steering wheel. **The Boomerang's length is its X; the Wii Remote's is its Y.** The Wii
 Remote held sideways (d-pad on the left) enters the Boomerang's frame of reference as
 `[kernel_y, -kernel_x, kernel_z]`: its kernel `Y` is the long axis, `X` the width and `Z` the face
-normal. The sign of X is the measured one; it has been checked against a real Wii Remote in the
-horizontal NES-pad hold (D-pad left, strap right). The helper lives in
+normal. The sign of X is the measured one, from a real Wii Remote in the horizontal NES-pad hold
+(D-pad left, strap right); its steering direction in a game is still unverified. The helper lives in
 `src/ui/host_input.rs` (`MotionFrame`, `to_boomerang`).
 
 Every measured mapping is a rotation, not a mirror: the determinant is `+1`, and swapping two axes

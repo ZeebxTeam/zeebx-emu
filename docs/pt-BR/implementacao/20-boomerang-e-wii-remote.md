@@ -93,9 +93,9 @@ O CNK manda segurar o Boomerang deitado, com as duas mãos e a face para o jogad
 volante. **O comprimento do Boomerang é o X dele; o do Wii Remote é o Y.** O Wii Remote seguro de
 lado (direcional à esquerda) entra no referencial do Boomerang como `[kernel_y, -kernel_x,
 kernel_z]`: o `Y` do kernel é o eixo comprido, o `X` a largura e o `Z` a normal da face. O sinal do
-X é o medido; foi conferido com um Wii Remote real na pegada horizontal de NES (direcional à
-esquerda, pulseira à direita). O helper vive em `src/ui/host_input.rs`
-(`MotionFrame`, `to_boomerang`).
+X é o medido, de um Wii Remote real na pegada horizontal de NES (direcional à esquerda, pulseira à
+direita); o sentido da direção com o Wii Remote num jogo ainda não foi conferido. O helper vive em
+`src/ui/host_input.rs` (`MotionFrame`, `to_boomerang`).
 
 Todo mapeamento medido é rotação, não espelho: o determinante é `+1`, e trocar dois eixos sem
 negativar um espelharia esquerda/direita. DS3/DS4/DualSense da Sony medem a normal da face no `Y` e
