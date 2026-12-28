@@ -2319,6 +2319,35 @@ fn sound_keeps_its_settings_and_notifies_the_end_of_playback() {
     );
 }
 
+/// Recording follows the virtual clock, so a long MIDI must be synthesized before it is mixed
+/// into the capture; on the worker it would arrive late and vary between runs.
+#[test]
+fn recorded_audio_synthesizes_long_midi_on_the_caller_thread() {
+    let base = std::env::temp_dir().join(format!("zeebx-testes-midi-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let mut machine = machine_at(&base);
+    // 96 ticks per quarter, 480 ticks = 2.5 s at the default 120 bpm: over the two-second
+    // synchronous window in `audio::midi::decode_nonblocking`.
+    let mut track = vec![0x00, 0xc0, 0, 0x00, 0x90, 69, 100, 0x83, 0x60, 0x80, 69, 0x40, 0x00, 0xff, 0x2f, 0x00];
+    let mut midi = b"MThd".to_vec();
+    midi.extend(6u32.to_be_bytes());
+    midi.extend(0u16.to_be_bytes());
+    midi.extend(1u16.to_be_bytes());
+    midi.extend(96i16.to_be_bytes());
+    midi.extend(b"MTrk");
+    midi.extend((track.len() as u32).to_be_bytes());
+    midi.append(&mut track);
+    machine.set_synchronous_audio(true);
+    let payload = machine.decode_sound(&midi);
+    let sound = payload.sound.expect("the score decodes");
+    assert!(
+        sound.reaches(sound.n_samples().saturating_sub(1)),
+        "a recorded long MIDI must be ready before mixing"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn the_end_of_the_sound_notifies_the_game() {
     // A game that plays one thing at a time waits for the end notice to play the next one.

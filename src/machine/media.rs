@@ -592,7 +592,7 @@ impl<C: CpuBackend> Machine<C> {
     }
 
     /// Decodes a sound by what it is, not by its name.
-    fn decode_sound(&mut self, bytes: &[u8]) -> MediaPayload {
+    pub(super) fn decode_sound(&mut self, bytes: &[u8]) -> MediaPayload {
         // RIFF/WAVE first because it is what almost every sound is, and the cheapest to
         // recognize. MP3 next: it is the format of the **music**, and while it did not exist here,
         // effects played and soundtracks didn't, in any game.
