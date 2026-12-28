@@ -73,6 +73,11 @@ impl Window {
                 }
             }
         }
+        // Enter alone is the host's Start: HOME for every game, Start for `bgdi`.
+        pad.press(
+            input::HOST_START,
+            held(Key::Enter) && !held(Key::Backspace) && !held(Key::H),
+        );
         pad
     }
 
@@ -103,9 +108,8 @@ const KEYMAP: [(Key, &str); 12] = [
     (Key::W, "zr"),
     (Key::F, "lthumb"),
     (Key::G, "rthumb"),
-    // Enter is Start. HOME is Backspace and H: the select screen of a BennuGD game
-    // treats the two as different buttons.
-    (Key::Enter, "start"),
+    // The Zeebo controller has no Start: HOME plays that role.
+    (Key::Enter, "back"),
     (Key::Backspace, "back"),
     (Key::H, "home"),
 ];

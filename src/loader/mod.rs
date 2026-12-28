@@ -38,13 +38,52 @@ pub const HEAP_SIZE: usize = if cfg!(target_os = "vita") {
 ///
 /// It stays out of the heap: the Z-Wheel measures free RAM with `GetRAMFree`, and a larger
 /// heap makes it ask for more than fits. `bgdi` uses `0x14000000..0x18000000`. Without this
-/// map the first `malloc` after the title screen writes to an unmapped address.
+/// map the first `malloc` after the title screen writes to an unmapped address. Only mapped for
+/// [`Runtime::Bennu`]: no other game touches it, and 64 MB more for every title is memory spent
+/// on nothing.
 pub const SBRK_BASE: u32 = 0x1400_0000;
 pub const SBRK_SIZE: usize = if cfg!(target_os = "vita") || cfg!(zeebx_switch) {
     0
 } else {
     64 * 1024 * 1024
 };
+
+/// What the module is, for the few places where BennuGD's `bgdi` needs something no BREW game
+/// asks for.
+///
+/// Everything gated on it stays out of every other game: the `sbrk` region, the helper version
+/// that turns on Bennu's frame and audio slots, and the Start button apart from HOME.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Runtime {
+    #[default]
+    Brew,
+    /// BennuGD's interpreter, `bgdi.mod`. The Zeebo port packages it as `mod/bgdi/bgdi.mod`.
+    Bennu,
+}
+
+impl Runtime {
+    /// Recognizes `bgdi` by the module's file name, the one the BennuGD Zeebo port produces.
+    pub fn of_module(path: &std::path::Path) -> Self {
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        if stem.eq_ignore_ascii_case("bgdi") {
+            Self::Bennu
+        } else {
+            Self::Brew
+        }
+    }
+
+    /// The `GET_HELPER_VER()` word written before each module base.
+    ///
+    /// Bennu copies the frame in one call when it is at least 2, and hands PCM to the mixer from
+    /// 3 on; otherwise it writes every pixel through a watched bitmap. Every other game keeps the
+    /// core's value: one that reads it could take another path.
+    pub fn helper_version(self) -> u32 {
+        match self {
+            Self::Brew => HELPER_VERSION,
+            Self::Bennu => HELPER_VERSION.max(3),
+        }
+    }
+}
 
 /// An extension module to map together with the main one.
 pub struct ExtensionImage {
@@ -75,6 +114,8 @@ pub struct LoadedModule {
     pub out_module: u32,
     /// The package's extension modules, already mapped and not yet loaded.
     pub extensions: Vec<LoadedExtension>,
+    /// Whether this is BennuGD's `bgdi`. See [`Runtime`].
+    pub runtime: Runtime,
 }
 
 impl LoadedModule {
@@ -132,6 +173,15 @@ pub fn load_with(
     image: &ModImage,
     loaded_extensions: &[ExtensionImage],
 ) -> Result<LoadedModule, LoadError> {
+    load_as(image, loaded_extensions, Runtime::Brew)
+}
+
+/// The same, for a module already recognized as `runtime` — see [`Runtime::of_module`].
+pub fn load_as(
+    image: &ModImage,
+    loaded_extensions: &[ExtensionImage],
+    runtime: Runtime,
+) -> Result<LoadedModule, LoadError> {
     let mut mem = GuestMemory::new();
     // The module region is writable: the image carries the `.data`, which the code modifies. It
     // starts before `MODULE_BASE` to accommodate the prefix read by the elf2mod stub.
@@ -154,7 +204,7 @@ pub fn load_with(
         false,
     )?;
     mem.map_zeroed("heap", HEAP_BASE, HEAP_SIZE)?;
-    if SBRK_SIZE > 0 {
+    if runtime == Runtime::Bennu && SBRK_SIZE > 0 {
         mem.map_zeroed("sbrk", SBRK_BASE, SBRK_SIZE)?;
     }
     mem.map_zeroed("stack", STACK_BASE, STACK_SIZE)?;
@@ -179,10 +229,7 @@ pub fn load_with(
     // The SDK's `AEEStdLib.h` defines exactly these two fields before the module base:
     //   GET_HELPER()     = *((AEEHelperFuncs **)AEEMod_Load - 1)   -> base - 4
     //   GET_HELPER_VER() = *(uint32 *)(AEEMod_Load - 4 - 4)        -> base - 8
-    // Bennu copies the frame in one call when this word is at least 2, and hands
-    // PCM to the mixer from 3 on. The core still publishes 1, and with that the
-    // game writes every pixel through a watched bitmap.
-    mem.write_u32(MODULE_BASE - 8, HELPER_VERSION.max(3))?;
+    mem.write_u32(MODULE_BASE - 8, runtime.helper_version())?;
     mem.write_u32(MODULE_BASE - 4, helpers)?;
 
     // Each extension gets its own region and two output words in the object area, right after
@@ -201,7 +248,7 @@ pub fn load_with(
         )?;
         // The same two words that `AEEStdLib.h` reads before the module base. Without them the
         // extension finds the helper table at zero and dies on the first `MALLOC` call.
-        mem.write_u32(base - 8, HELPER_VERSION.max(3))?;
+        mem.write_u32(base - 8, runtime.helper_version())?;
         mem.write_u32(base - 4, helpers)?;
         // Two words per extension: its `IModule*` and the `CreateInstance` output. They start
         // after the two of the main module — `out_module` and the applet's.
@@ -222,6 +269,7 @@ pub fn load_with(
         helpers,
         out_module,
         extensions,
+        runtime,
     })
 }
 
@@ -260,10 +308,34 @@ mod tests {
         assert_eq!(
             names,
             [
-                "module", "nulo", "heap", "sbrk", "stack", "objects", "helpers", "stubs", "surfaces",
+                "module", "nulo", "heap", "stack", "objects", "helpers", "stubs", "surfaces",
                 "internal", "vtables"
             ]
         );
+    }
+
+    /// `sbrk` and the higher helper version are for `bgdi` only; every other game sees the map
+    /// and the version it saw before.
+    #[test]
+    fn only_bennu_gets_sbrk_and_its_helper_version() {
+        let brew = load(&module_calling_shell_slot3()).unwrap();
+        assert!(brew.mem.regions().iter().all(|r| r.name != "sbrk"));
+        assert_eq!(brew.mem.read_u32(MODULE_BASE - 8).unwrap(), HELPER_VERSION);
+
+        let bennu = load_as(&module_calling_shell_slot3(), &[], Runtime::Bennu).unwrap();
+        assert_eq!(
+            bennu.mem.regions().iter().any(|r| r.name == "sbrk"),
+            SBRK_SIZE > 0
+        );
+        assert!(bennu.mem.read_u32(MODULE_BASE - 8).unwrap() >= 3);
+    }
+
+    #[test]
+    fn bgdi_is_recognized_by_its_file_name() {
+        use std::path::Path;
+        assert_eq!(Runtime::of_module(Path::new("mod/bgdi/bgdi.mod")), Runtime::Bennu);
+        assert_eq!(Runtime::of_module(Path::new("mod/BGDI/BGDI.MOD")), Runtime::Bennu);
+        assert_eq!(Runtime::of_module(Path::new("mod/quake2/quake2.mod")), Runtime::Brew);
     }
 
     #[test]

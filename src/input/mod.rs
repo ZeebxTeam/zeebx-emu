@@ -152,6 +152,16 @@ pub const DPAD: [usize; 4] = [12, 14, 13, 15];
 pub const HOME: usize = 9;
 pub const START: usize = 11;
 
+/// Not a console button: a mark, past the last real one, that HOME was pressed **only** by the
+/// host's Start button or by Enter, which the default mapping puts on HOME.
+///
+/// Every game sees that HOME as HOME, as it always did — FIFA 09, Need for Speed, Quake II and
+/// Action Hero 3D only recognize `Back`, and that is how Start reaches them. BennuGD's `bgdi` is
+/// the exception: it exposes the two UIDs as different joy buttons, and KOF's character select
+/// treats HOME as cancel and leaves for the title. There the mark turns the press into Start; see
+/// [`Pad::for_bennu`]. The machine drops the mark before any game can read it.
+pub const HOST_START: usize = BUTTONS;
+
 /// Name of each button, for key mapping and for the command line.
 /// The controller has **one** trigger on each side, ZL and ZR, and they report as the "upper"
 /// one of each pair: in Zeeboids, which draws `ZL` and `ZR` on screen and turns the character
@@ -361,6 +371,24 @@ impl Pad {
         if self.is_down(HOME) {
             self.press(START, true);
         }
+        self
+    }
+
+    /// The controller as `bgdi` gets it: a HOME pressed only by the host's Start is Start.
+    ///
+    /// See [`HOST_START`]. Select, H and Backspace stay HOME, and HOME still asserts Start through
+    /// [`Pad::with_home_on_both`].
+    pub fn for_bennu(mut self) -> Self {
+        if self.is_down(HOST_START) && self.is_down(HOME) {
+            self.press(HOME, false);
+            self.press(START, true);
+        }
+        self
+    }
+
+    /// Without the [`HOST_START`] mark, which no game must see.
+    pub fn without_host_start(mut self) -> Self {
+        self.press(HOST_START, false);
         self
     }
 
@@ -702,6 +730,28 @@ mod tests {
             !start.with_home_on_both().is_down(HOME),
             "start alone does not become HOME"
         );
+    }
+
+    /// The host's Start lands on HOME for every game, and on Start for `bgdi`.
+    #[test]
+    fn host_start_is_start_only_for_bennu() {
+        let mut start = Pad::default();
+        start.press(HOME, true);
+        start.press(HOST_START, true);
+
+        let brew = start.without_host_start().with_home_on_both();
+        assert!(brew.is_down(HOME) && brew.is_down(START));
+        assert!(!brew.is_down(HOST_START));
+
+        let bennu = start.for_bennu().without_host_start().with_home_on_both();
+        assert!(bennu.is_down(START), "Start is Start");
+        assert!(!bennu.is_down(HOME), "and does not press HOME");
+        assert!(!bennu.is_down(HOST_START));
+
+        let mut select = Pad::default();
+        select.press(HOME, true);
+        let bennu = select.for_bennu().with_home_on_both();
+        assert!(bennu.is_down(HOME) && bennu.is_down(START), "HOME stays HOME");
     }
 
     #[test]

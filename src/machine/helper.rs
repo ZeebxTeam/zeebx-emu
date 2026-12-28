@@ -186,7 +186,9 @@ impl<C: CpuBackend> Machine<C> {
     pub(super) fn helper_call(&mut self, slot: u32) -> Result<Option<u32>, CpuError> {
         // Past the end of `AEEHelperFuncs`. Bennu's Zeebo build uses it, and only when
         // `GET_HELPER_VER()` is at least 2, to hand the finished RGB565 frame over in one call.
-        if slot == BENNU_PRESENT_SLOT {
+        // Only `bgdi` is told that version; see [`crate::loader::Runtime::helper_version`].
+        let bennu = self.module.runtime == crate::loader::Runtime::Bennu;
+        if bennu && slot == BENNU_PRESENT_SLOT {
             return Ok(Some(self.present_bennu_frame(
                 self.cpu.read_reg(Reg::R0),
                 self.cpu.read_reg(Reg::R1),
@@ -194,7 +196,7 @@ impl<C: CpuBackend> Machine<C> {
                 self.cpu.read_reg(Reg::R3),
             )?));
         }
-        if slot == BENNU_AUDIO_SLOT {
+        if bennu && slot == BENNU_AUDIO_SLOT {
             return Ok(Some(self.present_bennu_audio(
                 self.cpu.read_reg(Reg::R0),
                 self.cpu.read_reg(Reg::R1),

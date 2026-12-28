@@ -902,12 +902,6 @@ impl<C: CpuBackend> Machine<C> {
             .unwrap_or(&self.screen)
     }
 
-    /// Puts an RGB565 image the size of the screen on it, before the applet draws.
-    ///
-    /// It is the firmware's role between one applet and another: the device's screen is not
-    /// cleared when one applet leaves and another enters, and what was on it stays until someone
-    /// draws over it. Returns `false`, without touching anything, when the image is not the size
-    /// of the screen.
     /// Copies Bennu's finished frame onto the screen and asks the loop to yield.
     ///
     /// `pixels` is RGB565, `pitch` bytes per row. A size other than the screen is scaled
@@ -938,6 +932,12 @@ impl<C: CpuBackend> Machine<C> {
         Ok(0)
     }
 
+    /// Puts an RGB565 image the size of the screen on it, before the applet draws.
+    ///
+    /// It is the firmware's role between one applet and another: the device's screen is not
+    /// cleared when one applet leaves and another enters, and what was on it stays until someone
+    /// draws over it. Returns `false`, without touching anything, when the image is not the size
+    /// of the screen.
     pub fn paint_screen_rgb565(&mut self, bytes: &[u8]) -> bool {
         let screen = match self.bitmaps.get_mut(&self.device_bitmap) {
             Some(screen) => screen,
