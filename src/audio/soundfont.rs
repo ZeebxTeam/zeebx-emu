@@ -495,7 +495,17 @@ fn render_sequence(
 /// when no sample is left — and then the caller moves on to the wavetable.
 pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
     let t0 = Instant::now();
-    let (mut sequence, length) = prepare_sequence(soundfont, bytes, rate)?;
+    let (sequence, length) = prepare_sequence(soundfont, bytes, rate)?;
+    play_prepared(sequence, length, rate, bytes.len(), t0)
+}
+
+fn play_prepared(
+    mut sequence: rustysynth::MidiFileSequencer,
+    length: f64,
+    rate: u32,
+    bytes_len: usize,
+    t0: Instant,
+) -> Option<Sound> {
     let total = ((length + 0.5) * f64::from(rate)) as usize + 1;
     // **Limit, don't normalize.** The gain was already applied once, fixed, in the synthesizer's
     // master volume (see [`MASTER_VOLUME`]): all that's left here is keeping a dense sum from
@@ -508,7 +518,7 @@ pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
         crate::logging::Level::Info,
         "midi",
         "bank: {} bytes of SMF -> {:.1}s of audio ({} samples @ {}Hz, raw peak {:.3}) synthesized in {:.1}ms ({:.2}x real time)",
-        bytes.len(),
+        bytes_len,
         length,
         samples.len(),
         rate,
@@ -542,6 +552,11 @@ pub fn play(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
 pub fn play_nonblocking(soundfont: &Bank, bytes: &[u8], rate: u32) -> Option<Sound> {
     let started = Instant::now();
     let (sequence, length) = prepare_sequence(soundfont, bytes, rate)?;
+    // The wavetable keeps sounds up to two seconds on the caller's thread; the bank uses the
+    // same limit so a short effect does not wait behind a long track in the worker.
+    if length <= 2.0 {
+        return play_prepared(sequence, length, rate, bytes.len(), started);
+    }
     let total = ((length + 0.5) * f64::from(rate)) as usize + 1;
     let live = Arc::new(LiveBuffer::pending_f32(total));
     let sound = Sound::synthesizing(rate, 1, Arc::clone(&live));

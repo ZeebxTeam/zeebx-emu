@@ -190,7 +190,10 @@ fn worker_loop(worker: &Worker) {
                 };
             }
         };
-        (job.run)(&job.live);
+        let Job { live, run, .. } = job;
+        // A panic in one job used to kill the persistent worker and mute every later song.
+        // Catch it here so the next job still runs.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&live)));
     }
 }
 
@@ -202,7 +205,7 @@ fn apply_priority(priority: Priority) {
     }
     #[cfg(target_os = "vita")]
     vita_low_priority();
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", not(zeebx_switch)))]
     unsafe {
         let _ = libc::setpriority(libc::PRIO_PROCESS, 0, 10);
     }
