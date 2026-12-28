@@ -8,6 +8,15 @@ impl<C: CpuBackend> Machine<C> {
         self.audio = mixer;
     }
 
+    /// Forces MIDI synthesis onto the caller's thread while the audio is captured to a file.
+    ///
+    /// The capture renders frames on the virtual clock, while the MIDI workers finish on the real
+    /// clock; leaving the offload on would make the music arrive late in the WAV and vary between
+    /// runs.
+    pub fn set_synchronous_audio(&mut self, synchronous: bool) {
+        self.synchronous_audio = synchronous;
+    }
+
     pub(super) fn sound_call(&mut self, slot: u32) -> Result<Option<u32>, CpuError> {
         let Some(name) = Interface::Sound.method(slot) else {
             return Ok(None);

@@ -580,9 +580,15 @@ impl<C: CpuBackend> Machine<C> {
         let bank = self.sound_bank.as_ref()?;
         // **The bank's rate is not the table's.** See [`crate::audio::soundfont::BANK_RATE`]: the
         // `.sf2` samples are recorded at 44.1 kHz, and synthesizing at 22.05 cut their brightness
-        // before the mixer had any chance to resample back. The render runs on the MIDI worker;
-        // the parse and the refusal stay here so a broken score still falls back to the table.
-        crate::audio::soundfont::play_nonblocking(bank, bytes, crate::audio::soundfont::rate())
+        // before the mixer had any chance to resample back. The render runs on the MIDI worker
+        // unless the audio is being captured; the parse and the refusal stay here so a broken
+        // score still falls back to the table.
+        match self.synchronous_audio {
+            true => crate::audio::soundfont::play(bank, bytes, crate::audio::soundfont::rate()),
+            false => {
+                crate::audio::soundfont::play_nonblocking(bank, bytes, crate::audio::soundfont::rate())
+            }
+        }
     }
 
     /// Without the feature, the path is always the timbre table.
@@ -614,9 +620,12 @@ impl<C: CpuBackend> Machine<C> {
                     }
                     None => match {
                         // Long tracks go to the MIDI worker on every platform now; the short
-                        // effects still stay on this thread. The synthesis time is logged by
-                        // whoever finishes the work, not here — see `decode_nonblocking`.
-                        let dec = crate::audio::midi::decode_nonblocking(bytes);
+                        // effects still stay on this thread, and a capture forces every track
+                        // onto this thread so the WAV follows the virtual clock.
+                        let dec = match self.synchronous_audio {
+                            true => crate::audio::midi::decode(bytes),
+                            false => crate::audio::midi::decode_nonblocking(bytes),
+                        };
                         if dec.is_some() {
                             self.assumptions.insert(concat!(
                                 "MIDI music is synthesized here, with approximate timbre — ",
