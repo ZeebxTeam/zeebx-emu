@@ -98,9 +98,12 @@ a mounted drive:
   `0x0101414E = r / rw :/card0`). `library::required_classes` reads the class records of the
   `.mif`, and `Machine::set_mif_classes` denies a mounted drive to an applet whose `.mif` does
   not declare it: the call gets `EUNSUPPORTED` (or a null `IFile*`), with the reason in the file
-  log. Only `Zeebo Channels - Opera Mini` in the library declares it today.
+  log. The other ways to a file by name — a sound (`MMD_FILE_NAME`), `LoadResObject`, a `.bar` and
+  `ISQLMGR_OpenDatabase` — go through `Machine::guest_file` and `guest_open_target`, which apply
+  the same rule: for them the file does not exist. Only `Zeebo Channels - Opera Mini` in the library declares it today.
 - `GetFreeSpaceEx` answers with the free and total bytes of the host file system under the drive
-  folder (Linux `statvfs`); on other hosts it keeps the fixed numbers of the main `fs:/`.
+  folder (Linux `statvfs`), capped at 2 GB so a game that keeps them in an `int` does not read a
+  negative size; on other hosts it keeps the fixed numbers of the main `fs:/`.
 - The drives come from configuration: `settings.json`'s `drives` map (edited from the interface's
   settings: the Qt settings window shows one folder field per slot, `fs:/card0` through
   `fs:/card3`), `[system] card0 = /path` in the headless `config.ini`, and `--card0=DIR` /

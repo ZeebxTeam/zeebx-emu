@@ -7,6 +7,10 @@ use super::*;
 /// A mounted removable drive reports the space of the folder's own file system (the card's FAT
 /// on a real reader, the host disk for a folder). Only Linux reads it; the other hosts answer
 /// with the emulator's fixed numbers, which is what the main `fs:/` has always reported there.
+///
+/// The numbers stop at `i32::MAX`: a host disk has far more than 4 GB, and saturating at
+/// `u32::MAX` would hand -1 to a game that keeps the size in an `int`. No game was measured
+/// doing that; 2 GB is already more than any of them asks for.
 fn host_space(path: &std::path::Path) -> Option<(u32, u32)> {
     #[cfg(target_os = "linux")]
     {
@@ -21,8 +25,8 @@ fn host_space(path: &std::path::Path) -> Option<(u32, u32)> {
         let total = (info.f_blocks as u64).saturating_mul(block);
         let free = (info.f_bavail as u64).saturating_mul(block);
         Some((
-            total.min(u64::from(u32::MAX)) as u32,
-            free.min(u64::from(u32::MAX)) as u32,
+            total.min(i32::MAX as u64) as u32,
+            free.min(i32::MAX as u64) as u32,
         ))
     }
     #[cfg(not(target_os = "linux"))]
@@ -485,6 +489,30 @@ impl<C: CpuBackend> Machine<C> {
     /// affected: `fs:/card0/` is then the device folder, as it always was.
     fn drive_denied(&self, guest_path: &str) -> bool {
         !self.card_access && self.vfs.drive_for(guest_path).is_some()
+    }
+
+    /// [`Vfs::resolve`] for a path the game wrote, with the removable drives' permission applied.
+    ///
+    /// The `IFileMgr` is not the only way to a file: a sound, an image and a `.bar` are also asked
+    /// for by name. Those go through here, and not straight to the VFS, or an applet without the
+    /// dependency would read the card through them.
+    pub(super) fn guest_file(&self, guest_path: &str) -> Option<std::path::PathBuf> {
+        match self.drive_denied(guest_path) {
+            true => None,
+            false => self.vfs.resolve(guest_path),
+        }
+    }
+
+    /// Like [`Machine::guest_file`], for whoever opens to write: see [`Vfs::open_target`].
+    pub(super) fn guest_open_target(
+        &self,
+        guest_path: &str,
+        intent: crate::brew::vfs::OpenIntent,
+    ) -> Option<crate::brew::vfs::OpenTarget> {
+        match self.drive_denied(guest_path) {
+            true => None,
+            false => self.vfs.open_target(guest_path, intent),
+        }
     }
 
     /// The adjusted copy of `tectoy.cfg`, when that is what the Z-Wheel should read.

@@ -399,7 +399,7 @@ impl<C: CpuBackend> Machine<C> {
             MMD_BUFFER => return Ok(Delivery::Nothing),
             MMD_FILE_NAME if data != 0 => {
                 let name = self.cpu.read_cstring(data, MAX_STRING);
-                match self.vfs.resolve(&name).and_then(|p| std::fs::read(p).ok()) {
+                match self.guest_file(&name).and_then(|p| std::fs::read(p).ok()) {
                     Some(bytes) => bytes,
                     None => {
                         self.bad_pointers

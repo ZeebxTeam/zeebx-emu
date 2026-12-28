@@ -35,9 +35,8 @@ impl<C: CpuBackend> Machine<C> {
                 // the VFS for the same reason as the others: nothing writes outside its
                 // directory. A database that came in the package is copied to the writable layer
                 // before opening, because SQLite writes to it.
-                let target = self
-                    .vfs
-                    .open_target(&db_name, crate::brew::vfs::OpenIntent::ReadWrite);
+                let target =
+                    self.guest_open_target(&db_name, crate::brew::vfs::OpenIntent::ReadWrite);
                 let Some(target) = target else {
                     if self.serial.is_some() {
                         self.log_serial(format!("<database {db_name} -> path does not resolve>"));

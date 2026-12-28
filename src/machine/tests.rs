@@ -1200,6 +1200,55 @@ fn a_mounted_card_is_the_host_folder_and_requires_the_mif_dependency() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// A file is also reached by name outside the `IFileMgr`, and the permission holds there too.
+#[test]
+fn the_card_permission_holds_outside_the_file_manager() {
+    let base = std::env::temp_dir().join(format!("zeebx-testes-card0-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, sd) = (base.join("jogo"), base.join("sd"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&sd).unwrap();
+    std::fs::write(sd.join("som.wav"), b"RIFF").unwrap();
+    std::fs::write(root.join("local.wav"), b"RIFF").unwrap();
+
+    let mut machine = machine_at(&root);
+    machine.mount_drive("card0", &sd, true);
+    let name = loader::HEAP_BASE;
+    let media = loader::HEAP_BASE + 0x100;
+    let database = loader::HEAP_BASE + 0x200;
+    let mgr = machine.new_object(Interface::SqlMgr).unwrap();
+    let sound = |machine: &mut Machine<UnicornCpu>, file: &[u8]| {
+        machine.cpu.write_mem(name, file).unwrap();
+        machine.cpu.write_u32(media, MMD_FILE_NAME).unwrap();
+        machine.cpu.write_u32(media + 4, name).unwrap();
+        machine.cpu.write_u32(media + 8, 0).unwrap();
+        !matches!(machine.read_media_data(media).unwrap(), Delivery::Nothing)
+    };
+    let open_database = |machine: &mut Machine<UnicornCpu>| {
+        machine.cpu.write_mem(name, b"fs:/card0/x.db\0").unwrap();
+        call(
+            machine,
+            Interface::SqlMgr,
+            slot_of(Interface::SqlMgr, "OpenDatabase"),
+            [mgr, name, database, 0],
+        )
+    };
+
+    assert!(!sound(&mut machine, b"fs:/card0/som.wav\0"));
+    assert!(sound(&mut machine, b"local.wav\0"), "the game's own file is not affected");
+    machine.cpu.write_mem(name, b"fs:/card0/som.wav\0").unwrap();
+    assert!(machine.open_res_file(name).is_none());
+    assert!(machine.missing_files.contains("fs:/card0/som.wav"), "refused before the disk");
+    assert_eq!(open_database(&mut machine), EFAILED);
+    assert!(!sd.join("x.db").exists(), "a refused database must not be created on the card");
+
+    machine.set_mif_classes([CARD0_ACCESS]);
+    assert!(sound(&mut machine, b"fs:/card0/som.wav\0"));
+    assert_eq!(open_database(&mut machine), SUCCESS);
+    drop(machine);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn preferences_come_back_as_they_were_written() {
     let module = loader::load(&module_calling_malloc()).unwrap();
