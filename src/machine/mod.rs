@@ -36,6 +36,7 @@ mod egl;
 mod file;
 mod font;
 mod gl;
+mod guest_dib;
 mod helper;
 mod hid;
 mod image;
@@ -954,6 +955,17 @@ const AEE_SOUND_PLAY_DONE: u32 = 2;
 /// `AEE_SOUND_STATUS_CB` and `AEE_SOUND_VOLUME_CB`, from the `AEESoundCmd` enum.
 const AEE_SOUND_STATUS_CB: u32 = 0;
 const AEE_SOUND_VOLUME_CB: u32 = 1;
+/// `AEE_SOUNDPLAYER_VOLUME_CB` and `AEE_SOUNDPLAYER_SUCCESS`, from `inc/AEESoundPlayer.h`. Not the
+/// same numbers as `ISound`'s: the player's callback types start with a status and a play one.
+const AEE_SOUNDPLAYER_VOLUME_CB: u32 = 4;
+const AEE_SOUNDPLAYER_SUCCESS: u32 = 1;
+/// The `AEESoundPlayerInput` values, from `inc/AEESoundPlayer.h`. `SDT_NONE` (0) is reserved.
+const SDT_FILE: u8 = 1;
+const SDT_BUFFER: u8 = 2;
+const SDT_VOICEPROMPT: u8 = 3;
+/// Where an `ISoundPlayer` keeps its `AEESoundPlayerInfo`, inside its own object slot — see
+/// `SetInfo` in `sound.rs`.
+const SOUND_PLAYER_SOURCE: u32 = 16;
 /// `AEEIID_DIB_20`, from `inc/AEEIDIB.h`: the IID `IDIB` had in BREW 2.0.
 const AEEIID_DIB_20: u32 = 0x0100_102c;
 /// `AEEIID_TRANSFORM`, from `AEETransform.h`: scaling and rotating one bitmap onto another.
@@ -1346,6 +1358,9 @@ const AEECLSID_HID: u32 = 0x0106_c411;
 const AEECLSID_SIGNAL_CB_FACTORY: u32 = 0x0104_1207;
 /// `AEECLSID_GRAPHICS` = `AEECLSID_CORE + 0x1001`, resolved from `AEEClassIDs.h`.
 const AEECLSID_GRAPHICS: u32 = 0x0100_2001;
+/// `AEECLSID_SOUNDPLAYER` = `AEECLSID_ENH`, the one right before `AEECLSID_GRAPHICS`
+/// (`AEECLSID_ENH + 1`) in `inc/AEEClassIDs.h`.
+const AEECLSID_SOUNDPLAYER: u32 = 0x0100_2000;
 
 /// `EVT_APP_START`, from `inc/AEEEvent.h`. It is zero — the first event an applet receives.
 const EVT_APP_START: u32 = 0;
@@ -2919,6 +2934,11 @@ pub struct Machine<C: CpuBackend> {
     /// 32-bit RGBA), not in RGB565: the buffer and its capacity. They stay out of synchronization —
     /// our RGB565 copy serves the blits, and the buffer is read-only for the game.
     decoder_dib: HashMap<u32, (u32, u32)>,
+    /// DIBs from `IDISPLAY_CreateDIBitmap`, whose header and pixels belong to the game, and the
+    /// pixel buffer we allocated for each (zero when it was created without a size). They stay
+    /// out of the RGB565 synchronization: our copy is rebuilt from their header on every blit —
+    /// see [`guest_dib`].
+    guest_dibs: HashMap<u32, u32>,
     /// The [`Framebuffer::generation`] of each surface the last time the game's buffer and our copy
     /// were equal — from then on, only its dirty box needs to go to the game.
     ///
@@ -3319,6 +3339,7 @@ impl<C: CpuBackend> Machine<C> {
             z_wheel: crate::config::ZWheel {
                 end_of_life: true,
                 always_transitions: false,
+                ..Default::default()
             },
             applet_closed: false,
             pending_activation: None,
@@ -3447,6 +3468,7 @@ impl<C: CpuBackend> Machine<C> {
             dib_capacity: HashMap::new(),
             inherited_dibs: HashSet::new(),
             decoder_dib: HashMap::new(),
+            guest_dibs: HashMap::new(),
             published_dib: HashMap::new(),
             surfaces: Heap::new(loader::SURFACE_BASE, loader::SURFACE_SIZE),
             notifying_widgets: std::collections::HashSet::new(),
@@ -3480,6 +3502,12 @@ impl<C: CpuBackend> Machine<C> {
         }
     }
 
+    /// The top of the stack host-initiated guest calls use: the applet's own, the same one
+    /// `run_module`, `create_applet` and `start_applet` start from. See [`Self::call_guest`].
+    fn applet_stack_top() -> u32 {
+        loader::STACK_BASE + loader::STACK_SIZE as u32 - 16
+    }
+
     /// Calls a guest function and waits for it to return.
     ///
     /// It is the reverse path of API dispatch: here we are the ones calling the module. We set up
@@ -3494,12 +3522,36 @@ impl<C: CpuBackend> Machine<C> {
         args: [u32; 4],
         budget: u64,
     ) -> Result<Outcome, CpuError> {
+        // **A game that runs its loop in an `IThread` leaves `sp` inside that thread's stack.**
+        // A handler we deliver on top of it — an applet event, a timer, a callback, a widget's
+        // key — would then push its frame over the frames the thread suspended with, and the
+        // thread comes back to a zeroed frame and returns to address zero. That is Cave Story's
+        // invalid access at `pc 0`, right after the HOME key: the applet's `HandleEvent` ran at
+        // `sp` inside the game's thread stack, wiped the frame the function waiting to be resumed
+        // had pushed, and the resume popped a `pc` of zero from it.
+        //
+        // The console does not do this: the shell dispatches on its own stack, and the thread's
+        // frames stay where they are. The applet's stack is the main one, the same `run_module`,
+        // `create_applet` and `start_applet` already use.
+        //
+        // **Only when `sp` is in the internal region**, which is where `IThread::Start` allocates
+        // the stacks: every other game keeps the path it had. A stack of our own for these calls
+        // was the alternative; the main one is already the applet's, and giving the shell a second
+        // one would change every game to fix the ones that run in a thread.
+        let sp = self.cpu.read_reg(Reg::Sp);
+        let relocated = loader::is_internal(sp);
+        if relocated {
+            self.cpu.write_reg(Reg::Sp, Self::applet_stack_top());
+        }
         self.cpu.write_reg(Reg::R0, args[0]);
         self.cpu.write_reg(Reg::R1, args[1]);
         self.cpu.write_reg(Reg::R2, args[2]);
         self.cpu.write_reg(Reg::R3, args[3]);
         self.cpu.write_reg(Reg::Lr, RETURN_MAGIC);
         let outcome = self.execute(func, budget)?;
+        if relocated {
+            self.cpu.write_reg(Reg::Sp, sp);
+        }
         // Which of our deliveries entered the guest that faulted: after an indirect jump into
         // freed memory, `lr` no longer says it.
         if !matches!(outcome, Outcome::Returned { .. }) && self.serial.is_some() {
@@ -3576,7 +3628,13 @@ impl<C: CpuBackend> Machine<C> {
         extra: &[u32],
         budget: u64,
     ) -> Result<Outcome, CpuError> {
-        let sp = self.cpu.read_reg(Reg::Sp);
+        let caller_sp = self.cpu.read_reg(Reg::Sp);
+        // Same reason as [`Self::call_guest`]: the extra arguments go on the stack the call
+        // will use, and the thread's is not ours to spend.
+        let sp = match loader::is_internal(caller_sp) {
+            true => Self::applet_stack_top(),
+            false => caller_sp,
+        };
         let bytes: Vec<u8> = extra.iter().flat_map(|word| word.to_le_bytes()).collect();
         // If the stack has no room, calling would mean writing outside it.
         if (sp as usize) < bytes.len() + 8 {
@@ -3586,7 +3644,7 @@ impl<C: CpuBackend> Machine<C> {
         self.cpu.write_mem(new_sp, &bytes)?;
         self.cpu.write_reg(Reg::Sp, new_sp);
         let outcome = self.call_guest(func, regs, budget);
-        self.cpu.write_reg(Reg::Sp, sp);
+        self.cpu.write_reg(Reg::Sp, caller_sp);
         outcome
     }
 
@@ -4184,6 +4242,10 @@ impl<C: CpuBackend> Machine<C> {
                 None => return Ok(None),
             },
             (Interface::Sound, _) => match self.sound_call(slot)? {
+                Some(result) => result,
+                None => return Ok(None),
+            },
+            (Interface::SoundPlayer, _) => match self.sound_player_call(slot)? {
                 Some(result) => result,
                 None => return Ok(None),
             },

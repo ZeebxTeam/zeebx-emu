@@ -328,22 +328,24 @@ An arcade emulator draws at 320×224 and lets the console upscale.
 
 ### And the extensions have to be announced by name too
 
-Having the interface wasn't enough. The games also look, **by substring**, for three names:
+Having the interface wasn't enough. The games also look, **by substring**, for these names:
 
 ```
-GL_OES_draw_texture          in glGetString(GL_EXTENSIONS)
-GL_ATI_imageon_misc          same
-EGL_QUALCOMM_surface_scale   in eglQueryString(EGL_EXTENSIONS)
+GL_OES_draw_texture           in glGetString(GL_EXTENSIONS)
+GL_ATI_imageon_misc           same
+EGL_QUALCOMM_surface_scale    in eglQueryString(EGL_EXTENSIONS)
+EGL_QUALCOMM_surface_rotate   same
 ```
 
-In their binary all three appear **with a trailing space** — the search delimiter. While
+In their binary they appear **with a trailing space** — the search delimiter. While
 `eglQueryString` returned empty, video didn't initialize no matter that the interfaces existed.
 
 ### The missing name was worth a whole game
 
-The list has a fourth entry today, `GL_ATI_texture_compression_atitc`, and gained a fifth:
-`GL_ARB_vertex_buffer_object`. That last one cost a game while it was left out, and it is worth
-telling how, because the symptom didn't point to GL at all.
+The GL list also carries `GL_ATI_texture_compression_atitc` and `GL_ARB_vertex_buffer_object`;
+the EGL list also carries `EGL_QUALCOMM_get_color_buffer` for the Z-Wheel.
+`GL_ARB_vertex_buffer_object` cost a game while it was left out, and it is worth telling how,
+because the symptom didn't point to GL at all.
 
 **Prey Evil** showed up in the survey as "stops in the loop — jumps to address zero
 (lr 0x000161d8)". That address is a `blx r1` after `ldr r1, [r0, #0x274]`: it calls a function

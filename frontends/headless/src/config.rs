@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use zeebx::input::bindings::{Device, AxisSource, Controls, Player, Source};
+use zeebx::input::bindings::{ANALOG_MODIFIER, AxisSource, Controls, Device, Player, Source};
 use zeebx::logging::Threshold;
 use zeebx::ui::settings::{Audio, Graphics, WindowMode, AspectRatio, Scaling, Settings};
 use zeebx::speed::{Frameskip, FpsLimit};
@@ -293,6 +293,26 @@ fn port_section(index: usize, player: &Player) -> String {
         };
         lines.push(format!("# axis_{axis} = {}{suffix}", origin.name));
     }
+    lines.push(String::new());
+
+    // Commented out for the same reason as the axes: the factory has no key on the sticks, and
+    // a written line would be a mapping, not a description of the default.
+    for line in [
+        "# The sticks from keys, for whoever plays without a controller: each direction of each",
+        "# axis takes sources like a button, from `axis_x_neg` to `axis_rz_pos`. The directions are",
+        "# the console's — `neg` on `y` and `rz` is up. A held key wins over the real stick, both",
+        "# opposite keys leave it at rest, and two keys on the same stick make its diagonal.",
+        "# axis_x_neg = key:J",
+        "# axis_x_pos = key:L",
+        "# axis_y_neg = key:I",
+        "# axis_y_pos = key:K",
+        "# While the modifier is held the keys push the stick only this far, to walk instead of",
+        "# run. Shift, Ctrl and Alt are not keys here: pick a letter.",
+        "# analog_modifier = key:B",
+    ] {
+        lines.push(line.to_string());
+    }
+    lines.push(format!("analog_modifier_percent = {}", player.analog_modifier_percent));
     lines.push(String::new());
     lines.join("\n")
 }
@@ -585,18 +605,7 @@ fn read_port(ini: &mut Ini, section: &str, player: &mut Player, warnings: &mut V
         let Some(v) = ini.get(section, button) else {
             continue;
         };
-        let mut origins = Vec::new();
-        if !unquoted(&v.text).trim().is_empty() {
-            for chunk in v.text.split(',') {
-                match origin(chunk.trim()) {
-                    Some(source) => origins.push(source),
-                    None => warn(warnings, &v, &format!(
-                        "`{}` is not a source; use key:NAME, button:NAME or axis:NAME+",
-                        chunk.trim()
-                    )),
-                }
-            }
-        }
+        let origins = source_list(&v, warnings);
         // The exception: with a controller chosen, a line equal to the factory keyboard does
         // **not** replace anything. It is the line the generated file writes for every button,
         // and every `config.ini` already shipped has it; counting as a replacement, it would
@@ -641,6 +650,52 @@ fn read_port(ini: &mut Ini, section: &str, player: &mut Player, warnings: &mut V
             },
         );
     }
+
+    // The keys that push the sticks (issue #142): `axis_x_neg = key:J`, `axis_y_pos = key:K`. The
+    // directions are the console's — `neg` on `y` is up —, and a line replaces that direction's
+    // sources, as with the buttons; the factory has none, so there is nothing to keep.
+    for axis in zeebx::input::AXIS_NAMES {
+        for (suffix, positive) in [("neg", false), ("pos", true)] {
+            let Some(v) = ini.get(section, &format!("axis_{axis}_{suffix}")) else {
+                continue;
+            };
+            player.clear_axis_key(axis, positive);
+            for source in source_list(&v, warnings) {
+                player.bind_axis_key(axis, positive, source);
+            }
+        }
+    }
+    if let Some(v) = ini.get(section, ANALOG_MODIFIER) {
+        player.clear(ANALOG_MODIFIER);
+        for source in source_list(&v, warnings) {
+            player.bind(ANALOG_MODIFIER, source);
+        }
+    }
+    if let Some(v) = ini.get(section, "analog_modifier_percent") {
+        match v.text.trim().parse::<u8>() {
+            Ok(percent @ 1..=100) => player.analog_modifier_percent = percent,
+            _ => warn(warnings, &v, "`analog_modifier_percent` expects a number from 1 to 100"),
+        }
+    }
+}
+
+/// A line's sources, separated by commas. An empty line is no source at all, which is how a
+/// mapping is taken off.
+fn source_list(v: &Value, warnings: &mut Vec<String>) -> Vec<Source> {
+    let mut origins = Vec::new();
+    if unquoted(&v.text).trim().is_empty() {
+        return origins;
+    }
+    for chunk in v.text.split(',') {
+        match origin(chunk.trim()) {
+            Some(source) => origins.push(source),
+            None => warn(warnings, v, &format!(
+                "`{}` is not a source; use key:NAME, button:NAME or axis:NAME+",
+                chunk.trim()
+            )),
+        }
+    }
+    origins
 }
 
 /// `key:Z`, `button:South`, `axis:LeftStickY-`.
@@ -808,6 +863,36 @@ mod tests {
         let second = ports.player(1).unwrap();
         assert!(second.enabled);
         assert_eq!(second.device_kind, Device::Keyboard);
+    }
+
+    /// Issue #142 without a window: the keys that push the sticks, and the modifier, with the
+    /// same source syntax as the buttons.
+    #[test]
+    fn axis_keys_come_from_the_ini() {
+        let loaded = from_text(
+            "[port1]\naxis_x_neg = key:J\naxis_x_pos = key:L, button:East\n\
+             analog_modifier = key:B\nanalog_modifier_percent = 30\n",
+        );
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let player = loaded.settings.controls.player(0).unwrap();
+        assert_eq!(player.axis_key_sources("x", false), [Source::key("J")]);
+        assert_eq!(player.axis_key_sources("x", true), [Source::key("L"), Source::button("East")]);
+        assert!(player.axis_key_sources("y", false).is_empty());
+        assert_eq!(player.sources(ANALOG_MODIFIER), [Source::key("B")]);
+        assert_eq!(player.analog_modifier_percent, 30);
+    }
+
+    #[test]
+    fn a_modifier_strength_out_of_range_is_refused() {
+        for text in ["0", "101", "half"] {
+            let loaded = from_text(&format!("[port1]\nanalog_modifier_percent = {text}\n"));
+            assert!(
+                loaded.warnings.len() == 1 && loaded.warnings[0].contains("1 to 100"),
+                "{text}: {:?}",
+                loaded.warnings
+            );
+            assert_eq!(loaded.settings.controls.player(0).unwrap().analog_modifier_percent, 50);
+        }
     }
 
     /// The D-pad on the axes comes from `config.ini` like any other port key — and a port that

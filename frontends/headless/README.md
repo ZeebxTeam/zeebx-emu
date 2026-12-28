@@ -23,12 +23,34 @@ which is what an outside frontend usually wants, since its own screen is what co
 | Option | What it does |
 |---|---|
 | `--config=PATH` | the file to use; without it, it looks for a `config.ini` next to the executable and then in the system configuration folder |
+| `--state=PATH` | restore a `.zbxstate` after opening the game, before its first turn |
+| `--save-state=PATH` | save a `.zbxstate` when the emulation session ends or the window closes |
+| `--save-state-ms=MS` | save once this virtual-clock threshold is reached and stop; requires `--save-state=PATH` |
 | `--controllers` | lists the controllers the system sees, **with the names `config.ini` expects** |
 | `--example` | writes a commented `config.ini` with the factory values to standard output |
 | `--help`, `--version` | what you'd expect from them |
 
-There are no more options, and that is on purpose: the rest is in the file. A frontend that needs
-two profiles uses two files and two `--config=`.
+Settings still belong in `config.ini`; state paths are per-run inputs and outputs. A frontend that
+needs two profiles uses two files and two `--config=` arguments.
+
+## Save states
+
+`--state=PATH` restores a state after the requested game has been opened and before the first
+headless turn. Pass the same game package that produced the state; the core rejects incompatible
+module memory maps instead of silently restoring them.
+
+`--save-state=PATH` writes the current state when the emulation session ends, when the configured
+time limit is reached, or when the window closes. To capture near a known virtual-clock instant, use
+`--save-state=PATH --save-state-ms=MS`; the emulator saves on the first session step at or beyond
+`MS`, then exits. The captured clock may be slightly later than the requested threshold. If the
+session ends sooner, it saves the final state instead. A state is written only when one of these
+options is explicitly supplied; existing files at the destination are replaced.
+State files are capped at 128 MiB. Replacement writes through a temporary file and recovers the
+previous file from a backup if the process stops between renames.
+
+Both options use the same versioned `.zbxstate` format as the desktop save-state slots, so a state
+can be moved between frontends when the module map is compatible.
+
 
 ## The configuration
 
@@ -63,7 +85,8 @@ place searched: there the installed copy usually has no write permission, and on
 be a file inside the installation, which disappears on the next update.
 
 It comes out **complete**, with everything written and nothing to guess — including the thirteen
-buttons of each port. The ports block is generated from the core's `Controls::default()`, not
+buttons of each port, and, commented out because the factory has none, the keys that push the
+sticks for whoever plays without a controller (`axis_x_neg`... `axis_rz_pos`, `analog_modifier`). The ports block is generated from the core's `Controls::default()`, not
 written by hand, and each line says what it would already be worth if it didn't exist; a test
 pins this equality, because an example written by hand quietly goes stale the day a default
 changes, and a file that lies about the default is worse than a file without the line.

@@ -337,6 +337,73 @@ returned the first: port 2 responded to controller 1. The list numbers the repea
 and the lookup uses the same list, so it is still a name, which survives unplugging and
 replugging a device.
 
+## The sticks from keys
+
+Issue #142: whoever plays without a controller had no way to move a stick, and Quake and Rally
+Master Pro need one. The person who opened it ran a "keyboard splitter" to fake a controller.
+
+It follows Dolphin and PCSX2: **each direction of each axis takes its own list of sources**,
+`Player::axis_keys`, from `x` negative to `rz` positive. A source is anything a button takes — a
+key, a controller button, half of a host axis. It sits **beside** `axes` (`AxisSource`), not in
+its place: that one carries a host stick's whole travel, has two migrations of its own and is
+frozen in `settings.json`, and an older version that opens the file simply ignores the new field.
+The directions are the **console's**: negative on `y` and `rz` is up, as on the device.
+
+The factory gives no key to any direction. Two sticks and a modifier are nine keys, and every
+layout tried either collided with the factory keys or invented one that nobody asked for.
+
+The rules, all in `Player::pad`, which runs them after the buttons, the D-pad mirror and the real
+stick:
+
+- **An axis with any of its keys held is the keys'**, over the real stick and over the mirror;
+  with none held it is left to them as it was. That way the keyboard keeps working with a
+  controller connected, the same as with the buttons.
+- **Both opposite keys at once is the axis at rest.** "The last one pressed wins" would need
+  memory between frames, and `pad` has none.
+- **Two keys on the same stick are the corner of a square**, each axis at its end — see below.
+- **The modifier** is one more entry in the player's `buttons`, `analog_modifier`, like
+  `turbo`: `Pad::button_by_name` does not know it, so it presses nothing in the game. While it is
+  held the keys push only `analog_modifier_percent` of the way (50 by default), which is walking
+  instead of running. The real stick is left alone: it already has every position in between.
+
+On the controls screen each direction is captured like a button, into an **entry** named
+`axis:x+`, `axis:rz-`... (`Player::bind_entry`), so the screen reuses the key capture and the
+controller button capture as they are. In `config.ini` the lines are `axis_x_neg`,
+`axis_x_pos`... `axis_rz_pos`, `analog_modifier` and `analog_modifier_percent`. Shift, Ctrl and
+Alt cannot be the modifier: they are not keys to the mapping.
+
+### Square, not circle, and the measurement that decided it
+
+The first version gave a diagonal `1/√2` on each axis, the rim of a circle, because that is what a
+real stick reaches and so what the games were tuned with. Rally Master Pro undid it. It was run
+through `zeebx session` with the same script, a stick step from 105 s to 108 s of race, and the
+picture compared at 107.5 s. The script only pushes an axis to its end stop, so the values in
+between came from a local change that scaled the script's step, made for the measurement and
+then undone:
+
+| `X` (the steering) | the car turns |
+|---|---|
+| 0.5 (64) — the modifier's default | no |
+| 0.707 (91) — the circle's diagonal | no, the same as no steering |
+| 0.8 (102) | a little |
+| 0.9 (115) | more |
+| 0.95 (122) | almost all the way |
+| 1.0 (128), alone or with `Y` at the end too | all the way |
+
+The game does not steer below about three quarters of the travel: with the circle, up and right
+did not turn the car at all. **It was compared by eye, in one game**, and the game's weather
+changes between runs, so the runs are not identical; the gap between 91 and 128 repeated in each
+pair of runs. With the square a key always reaches the end, and the game reads each axis on its
+own. For the same reason the modifier, at 50%, does not steer in that game; it is meant for
+walking, and its strength is the player's to change.
+
+### Where it reaches
+
+The desktop and the windowless frontend, which build the controller through `Player::pad`.
+**Not the Libretro core**: RetroArch already binds a keyboard key to each direction of the
+RetroPad's analogs in its own input menu. Nor the HTPC frontend, which is made for a controller,
+nor Android, iOS and the Vita, which have a stick on the screen or under the thumb.
+
 ## Configuration migration
 
 `Controls::adopt` adjusts a file written by an earlier version: it gives axes to whoever has a
@@ -456,6 +523,16 @@ The press is still only `EVT_KEY`. With `EVT_KEY_PRESS` alongside, button 2 woul
 menu in the middle of a level, and on the device it does not: in the longplay, the "Always run
 off" from button 2 shows up with no menu at all, and the menu comes later, on its own.
 
+**Phone games are the exception.** A BREW phone sends `EVT_KEY_PRESS`, `EVT_KEY` and
+`EVT_KEY_RELEASE`, and a game made for one may listen only to the press: Devil May Cry: Dante x
+Virgil answers `EVT_KEY` with a bare `return TRUE` (`0xae8` in `dmc_mas.mod`), and without the
+press its first menu never moved. Nothing in a package says "phone", so the games that get the
+phone sequence are a list of applet classes in `src/input/phone.rs`. The same list says which
+phone key each controller button presses, because the console's own keys (`CONFIRM`, `CLR`) do
+not exist on a phone: for a phone game the machine translates the controller itself, in
+`Machine::set_port_pad`, and drops the frontend's arrows, `CONFIRM` and `CLR` so they do not
+arrive twice. A digit typed on the desktop keyboard still goes through.
+
 **A key goes first to the widget handlers and only then to the applet.** That is BREW's order:
 the interface gets the first chance, and whatever it does not consume goes up. Delivering straight
 to the applet makes no menu respond.
@@ -468,7 +545,8 @@ look, and that does not fit in a test or in an automated run.
 - `--keys=ms:button[:duration]` moves the **controller**. `--keys=3000:b1,6000:start`.
 - `--key-names=ms:name` delivers AVK **keys**. `--key-names=1000:select,2000:down`.
 - `--boomerang` and `--motion=ms:x:y:z` (in `session`) move a **Boomerang**; `--wiimote` uses
-  the connected Wii Remote. See [20](20-boomerang-and-wii-remote.md).
+  the connected Wii Remote; `--real-boomerang` uses the real Boomerang receiver. See
+  [20](20-boomerang-and-wii-remote.md).
 
 The instant is the game's virtual clock, not the number of loop iterations: an iteration does not
 always last the same. A button stays down if **any** step wants it down now — applying step by

@@ -1310,6 +1310,7 @@ For people working in this repository.
 | Intro start and z-pad shortcut | `start_animation`, `skip_wheel_instructions` |
 | Pbuffer and `GetColorBufferQUALCOMM` | [`machine/egl.rs`](../../src/machine/egl.rs) |
 | Profile databases and `tt_dlqueue.db` | [`machine/sql.rs`](../../src/machine/sql.rs), [`brew/sql.rs`](https://github.com/ZeebxTeam/zeebx-core/blob/main/src/brew/sql.rs) |
+| Stage slides and a package updated after the first open | [`machine/sql.rs`](../../src/machine/sql.rs), `sync_stage` and `refresh_copy`; [`machine/stage_slides.rs`](../../src/machine/stage_slides.rs) |
 | `preloaded.cfg` | [`machine/file.rs`](../../src/machine/file.rs) |
 | Wheel keys | [`input/mod.rs`](../../src/input/mod.rs), `avk::LEFT`/`RIGHT` (the D-pad, in `ui/mod.rs`) |
 | Display bitmap | [`machine/bitmap.rs`](../../src/machine/bitmap.rs), `device_bitmap` |

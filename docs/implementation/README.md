@@ -30,7 +30,7 @@ function signature is not here.
 | [17-tests.md](17-tests.md) | How to check what we say works, and the per-test ROM scan |
 | [18-the-z-wheel-carousel.md](18-the-z-wheel-carousel.md) | From the black screen to drawing in the Z-Wheel: the steps on the guest side, for any emulator |
 | [19-arm-jit-and-renderers.md](19-arm-jit-and-renderers.md) | Dynarmic, the ARM renderers' bottleneck and how to validate without changing BREW time |
-| [20-boomerang-and-wii-remote.md](20-boomerang-and-wii-remote.md) | The motion controller: the receiver's report read from the games' code, and the Wii Remote in its place |
+| [20-boomerang-and-wii-remote.md](20-boomerang-and-wii-remote.md) | The motion controller: the receiver's report read from the games' code, the real Boomerang receiver on hidraw, and the Wii Remote in its place |
 | [21-qt-migration.md](21-qt-migration.md) | Plan for replacing egui with Qt Quick through cxx-qt, and what the core library borrows from the window |
 | [22-screenshots.md](22-screenshots.md) | The game window's F9: which frame comes out, at what size, where it is saved, and the RetroAchievements yardstick |
 | [24-speed.md](24-speed.md) | Frame limit, frameskip, fast-forward, turbo and rewind: the game's pace against the wall clock |
@@ -41,6 +41,9 @@ function signature is not here.
 | [29-settings-with-sidebar.md](29-settings-with-sidebar.md) | The categories in a column with icons, and each option's explanation at the bottom |
 | [30-redesign-tweaks.md](30-redesign-tweaks.md) | The Z-Wheel as home, the game down to the bottom of the window with the metrics in the corner, the Z-Pad and the Dragon on one button, and the question before closing the game |
 | [31-z-wheel-settings-screen.md](31-z-wheel-settings-screen.md) | The Z-Wheel's Setup screen option by option: what breaks, the cause measured and the order to fix it |
+| [32-htpc-frontend.md](32-htpc-frontend.md) | The dedicated `zeebx-htpc` 10-foot frontend, shared `qt-core` bridge, pluggable `htpc-themes/` and per-theme colors |
+| [33-qx-formats.md](33-qx-formats.md) | QXEngine's `.qxt`/`.qxm`/`.qxa`: the Z-Wheel's 3D stage and slides, the reader in `video::qx` and the HTPC's `ZWheelScene` |
+| [34-applet-stack-and-ithread.md](34-applet-stack-and-ithread.md) | A game that runs its loop in an `IThread`, the host call that landed on its stack, the zeroed frame, and the 29 titles it touched |
 
 ## How to measure
 

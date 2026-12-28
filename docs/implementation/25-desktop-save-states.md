@@ -104,10 +104,12 @@ system's convention: ⌘S and ⌘L are save and open in every program, and OpenE
 game uses ⌘, so nothing collides with the buttons. The earlier shortcuts (F8 to F11) did not
 change, and have the same problem on the Mac.
 
-All five are keyboard only, like the screenshot and restart: a lone controller button that saves
-or loads a state is easy to press by accident, and the Zeebo controller already uses almost all of
-them. The right way is a combination with a held hotkey button, like RetroArch's *Hotkey Enable*,
-and it would serve all the shortcuts.
+All five also accept a controller button in the Shortcuts tab (`atalhos.buttons.save_state`,
+`load_state`, `next_slot`, `previous_slot` and `undo_load` in `settings.json`). The factory default
+has none: a lone controller button that saves or loads a state is easy to press by accident, and
+the Zeebo controller already uses almost all of them. A button assigned to one of these shortcuts
+fires on the press edge and is reserved (`Shortcuts::reserved`), so it does not also press a Zeebo
+button; the editor warns when the same button was mapped to one.
 
 ### The combination
 
@@ -171,4 +173,5 @@ key with ⌘ held.
 - The panel with each slot's thumbnail and date, in the System menu of the interface redesign.
 - The saves manager (`SavesWindow.qml`) does not list the states, and they cannot be deleted from
   it.
-- The held hotkey button, so the shortcuts accept a controller button.
+- A held hotkey button (a modifier plus another button); each shortcut now accepts one direct
+  controller button in the Shortcuts tab.

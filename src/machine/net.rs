@@ -334,7 +334,7 @@ impl<C: CpuBackend> Machine<C> {
             return Ok(());
         };
         if state == STATE_RECEIVING {
-            self.deliver_response(object)?;
+            self.deliver_response(object, base)?;
         }
         self.finish_request(base, state)
     }
@@ -350,7 +350,7 @@ impl<C: CpuBackend> Machine<C> {
     /// is where the memory manager expects to get them back from. With no bridge declared for
     /// the module, we deliver nothing: better for the game to see "no response came" than to
     /// see memory it will reject. What goes over the wire does not change in either case.
-    pub(super) fn deliver_response(&mut self, object: u32) -> Result<(), CpuError> {
+    pub(super) fn deliver_response(&mut self, object: u32, base: u32) -> Result<(), CpuError> {
         // The bridge **comes on**, and is turned off by `ZEEBX_NO_BRIDGE` (see how the `bridge`
         // field is built in `machine::mod`). The comment here used to say the opposite — "it is
         // optional and comes off" — and that sentence described an earlier version: whoever read
@@ -407,6 +407,131 @@ impl<C: CpuBackend> Machine<C> {
                 .push("rejected: the response object does not exist".to_string());
             return Ok(());
         }
+        {
+            let ow: Vec<String> = (0..8)
+                .map(|i| format!("{:#x}", self.cpu.read_u32(object + i * 4).unwrap_or(0)))
+                .collect();
+            let rw: Vec<String> = (0..8)
+                .map(|i| format!("{:#x}", self.cpu.read_u32(response + i * 4).unwrap_or(0)))
+                .collect();
+            self.delivered.push(format!(
+                "import anchors: object={:#x} url_anchor={:#x} response={:#x} obj[0..8]=[{}] resp[0..8]=[{}]",
+                object,
+                base,
+                response,
+                ow.join(" "),
+                rw.join(" ")
+            ));
+        }
+        // Analysis path: emulate the console's import path, which feeds the *raw* inflated
+        // stream to the game parser in chunks of up to 499 bytes and leaves the parser to
+        // accumulate them in its own 0x400 text buffer. The shortcut below (whole body in one
+        // allocation) skips the vulnerable strcat/reallocation logic entirely.
+        // Gated by the URL at the request anchor, so other Zeeboids responses keep the old path.
+        let import_url = if base != 0 {
+            match self.cpu.read_u32(base) {
+                Ok(p) if p != 0 => self.cpu.read_cstring(p, 256),
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        if import_url.contains("import.php") {
+            let mut text_buffer = self.cpu.read_u32(response + 0x20)?;
+            if text_buffer == 0 {
+                text_buffer = self.alloc_in_game(bridge, 0x400)?;
+                if text_buffer == 0 {
+                    return Ok(());
+                }
+                self.cpu.write_mem(text_buffer, &[0])?;
+                self.cpu.write_u32(response + 0x20, text_buffer)?;
+            }
+            // Before EOF the parser's end-of-stream flag is clear, as reset leaves it.
+            self.cpu.write_mem(response + 0x1a, &[0])?;
+            self.cpu.write_u32(object + 0x228, 0)?;
+            let chunk_ptr = object.wrapping_add(0x34);
+            let fields0 = self.cpu.read_u32(response + 8).unwrap_or(0);
+            let vec0 = self.cpu.read_u32(response + 4).unwrap_or(0);
+            self.delivered.push(format!(
+                "chunked import: body={} bytes, reset text={:#x}, fields={} vec={:#x}",
+                body.len(),
+                text_buffer,
+                fields0,
+                vec0
+            ));
+            let mut chunks = 0usize;
+            for chunk in body.chunks(499) {
+                self.cpu.write_mem(chunk_ptr, chunk)?;
+                self.cpu
+                    .write_mem(chunk_ptr.wrapping_add(chunk.len() as u32), &[0])?;
+                let outcome = self.call_guest_with_stack(
+                    bridge.parser,
+                    [response, chunk_ptr, 0, 0],
+                    &[],
+                    BRIDGE_BUDGET,
+                )?;
+                chunks += 1;
+                if !matches!(outcome, Outcome::Returned { .. }) {
+                    let regs: Vec<String> = [
+                        Reg::R0, Reg::R1, Reg::R2, Reg::R3, Reg::R4, Reg::R5, Reg::Sp, Reg::Lr,
+                    ]
+                    .into_iter()
+                    .map(|r| format!("{:#x}", self.cpu.read_reg(r)))
+                    .collect();
+                    self.delivered.push(format!(
+                        "chunked import: parser did not return after chunk {chunks}: {outcome:?}; regs r0-r5 sp lr {}",
+                        regs.join(" ")
+                    ));
+                    return Ok(());
+                }
+                let tb = self.cpu.read_u32(response + 0x20).unwrap_or(0);
+                let h0 = self.cpu.read_u32(tb.wrapping_sub(0xc)).unwrap_or(0);
+                let h1 = self.cpu.read_u32(tb.wrapping_sub(8)).unwrap_or(0);
+                let h2 = self.cpu.read_u32(tb.wrapping_sub(4)).unwrap_or(0);
+                let nb = tb.wrapping_add(0x400);
+                let n0 = self.cpu.read_u32(nb).unwrap_or(0);
+                let n1 = self.cpu.read_u32(nb.wrapping_add(4)).unwrap_or(0);
+                let n2 = self.cpu.read_u32(nb.wrapping_add(8)).unwrap_or(0);
+                let n3 = self.cpu.read_u32(nb.wrapping_add(12)).unwrap_or(0);
+                let fields = self.cpu.read_u32(response + 8).unwrap_or(0);
+                let vec = self.cpu.read_u32(response + 4).unwrap_or(0);
+                let next_user: Vec<String> = (0..8)
+                    .map(|i| format!("{:#x}", self.cpu.read_u32(nb.wrapping_add(0xc + i * 4)).unwrap_or(0)))
+                    .collect();
+                self.delivered.push(format!(
+                    "chunk {chunks} ({}B): text={:#x} hdr=({:#x},{:#x},{:#x}) next@+0x400=({:#x},{:#x},{:#x},{:#x}) nextuser=[{}] fields={} vec={:#x}",
+                    chunk.len(), tb, h0, h1, h2, n0, n1, n2, n3, next_user.join(" "), fields, vec
+                ));
+            }
+            // The zero-byte read at end of stream sets the parser's flag and calls it once more
+            // with an empty chunk (0x75b38 then 0x75d18 in WebActionImport_Unzip).
+            self.cpu.write_mem(chunk_ptr, &[0])?;
+            self.cpu.write_mem(response + 0x1a, &[1])?;
+            let outcome = self.call_guest_with_stack(
+                bridge.parser,
+                [response, chunk_ptr, 0, 0],
+                &[],
+                BRIDGE_BUDGET,
+            )?;
+            if !matches!(outcome, Outcome::Returned { .. }) {
+                self.delivered.push(format!(
+                    "chunked import: parser did not return at EOF: {outcome:?}"
+                ));
+                return Ok(());
+            }
+            self.cpu.write_mem(response + 0x18, &[1])?;
+            self.pending_end = Some(response);
+            let fields = self.cpu.read_u32(response + 8).unwrap_or(0);
+            self.delivered.push(format!(
+                "chunked import: {} bytes in {} chunks, parser_text={:#x}, {} field(s)",
+                body.len(),
+                chunks,
+                text_buffer,
+                fields
+            ));
+            return Ok(());
+        }
+
         let bytes = text.as_bytes();
         let buffer = self.alloc_in_game(bridge, bytes.len() as u32 + 1)?;
         if buffer == 0 {

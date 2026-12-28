@@ -94,8 +94,9 @@ it came, the background of those games would come out transparent in the screens
 fixed: the `Shortcuts` struct is born with a single field, but it is their place if they ever
 become rebindable.
 
-- **Keyboard only.** The Zeebo controller has no obviously free button, and a combo
-  (Select+something) would require a per-button shortcut screen that does not exist.
+- **Keyboard, or a controller button.** The factory binding is F9 only. The Shortcuts tab also
+  accepts a controller button (`atalhos.buttons.screenshot` in `settings.json`); a button assigned
+  to the shortcut does not reach the game.
 - **Capturing the shortcut refuses** Esc, P and F11, and refuses a key that is already a Zeebo
   button on some port, saying which one ("F9 is already Button 1 on port 1"). Swapping the two
   would change a mapping without the user seeing it. For the same reason, capturing a Zeebo button

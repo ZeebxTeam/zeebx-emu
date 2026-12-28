@@ -37,6 +37,10 @@ pub struct Game {
     /// The image that represents the game in the library. It comes from a cover placed next to
     /// the file or, failing that, from the largest icon the `.mif` holds.
     pub art: Option<Image>,
+    /// The largest icon the `.mif` holds — the game's own menu icon, at most 65×42 — whatever
+    /// `art` is. A theme wants the game's mark next to its cover, not instead of it: the HTPC's
+    /// top reel shows it.
+    pub icon: Option<Image>,
 }
 
 /// Where the information about a title in the console catalog came from.
@@ -197,28 +201,47 @@ pub fn detect_z_wheel(roms: Option<&Path>, games: &[Game]) -> Option<PathBuf> {
     })
 }
 
-/// Turns a file that was found into a game. `None` for what is not a game — a `.zip` with no
-/// module inside is just a zip.
+/// Whether a manifest declares an extension module rather than a game: a module with no applet
+/// that exports classes. Those are dependencies loaded by a title (IMICRO3D, for example), not
+/// entries the player can launch, so the library must not list them.
+fn is_extension_manifest(data: &[u8]) -> bool {
+    MifFile::parse(data)
+        .is_ok_and(|mif| mif.main_applet().is_none() && !mif.extension().is_empty())
+}
+
+/// Turns a file that was found into a game. `None` for what is not a game - a `.zip` with no
+/// module inside is just a zip, and an extension module is not a title.
 fn describe(path: PathBuf) -> Option<Game> {
     let packed = crate::loader::archive::is_packed(&path);
     if !packed {
+        let manifest = manifest(&path);
+        if manifest.as_deref().is_some_and(is_extension_manifest) {
+            return None;
+        }
+        let icon = manifest.as_deref().and_then(manifest_art);
         return Some(Game {
             title: title_for(&path),
             clsid: applet_clsid(&path),
-            art: cover(&path).or_else(|| manifest_art(&manifest(&path)?)),
+            art: cover(&path).or_else(|| icon.clone()),
+            icon,
             path,
             packed,
         });
     }
     let module = archive::find_module(&path)?;
     let manifest = archive::find_manifest(&path, &module);
+    if manifest.as_deref().is_some_and(is_extension_manifest) {
+        return None;
+    }
+    let icon = manifest.as_deref().and_then(manifest_art);
     Some(Game {
         title: archive::title_of(&path, &module),
         clsid: manifest
             .as_deref()
             .and_then(|data| MifFile::parse(data).ok())
             .and_then(|mif| mif.main_applet()),
-        art: cover(&path).or_else(|| manifest_art(manifest.as_deref()?)),
+        art: cover(&path).or_else(|| icon.clone()),
+        icon,
         path,
         packed,
     })
@@ -593,6 +616,7 @@ mod tests {
             clsid: Some(9),
             packed: false,
             art: None,
+            icon: None,
         }];
 
         index.refresh_roms(&games);
@@ -678,6 +702,34 @@ mod tests {
         assert_eq!(title_for(Path::new("/roms/helloworld.mod")), "helloworld");
         // A folder named `mod` in the wrong place does not make the grandparent a title.
         assert_eq!(title_for(Path::new("/mod/x.mod")), "x");
+    }
+
+    /// A minimal `.mif` shaped like the real extension manifests: a class record followed by a
+    /// zeroed section, with an applet record only when `applet` is given.
+    fn minimal_mif(clsid: u32, applet: Option<u32>) -> Vec<u8> {
+        let table_offset = 0x20u32;
+        let sections = [0x40u32, 0x48, 0x50, 0x64];
+        let mut data = vec![0u8; 0x64];
+        data[0..2].copy_from_slice(&0x0011u16.to_le_bytes());
+        data[0x10..0x14].copy_from_slice(&table_offset.to_le_bytes());
+        data[0x14..0x18].copy_from_slice(&3u32.to_le_bytes());
+        for (i, offset) in sections.iter().enumerate() {
+            let at = table_offset as usize + i * 4;
+            data[at..at + 4].copy_from_slice(&offset.to_le_bytes());
+        }
+        data[0x40..0x44].copy_from_slice(&clsid.to_le_bytes());
+        match applet {
+            Some(applet) => data[0x50..0x54].copy_from_slice(&applet.to_le_bytes()),
+            None => data[0x54..0x58].copy_from_slice(&1u32.to_le_bytes()),
+        }
+        data
+    }
+
+    #[test]
+    fn an_extension_manifest_is_not_a_library_title() {
+        assert!(is_extension_manifest(&minimal_mif(0x0102_92c3, None)));
+        assert!(!is_extension_manifest(&minimal_mif(0x0102_92c3, Some(0x0108_1970))));
+        assert!(!is_extension_manifest(b"not a mif"));
     }
 
     #[test]

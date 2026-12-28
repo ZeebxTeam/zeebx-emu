@@ -129,6 +129,18 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: "0"
         run: cargo test --release --locked -p zeebx -p zeebx-cli
 
+      # The Rust half of `zeebx-ios` compiles and tests without Xcode, and runs in its own command
+      # so Cargo does not unify its features with `zeebx`'s default `desktop` feature. Catches core
+      # signature changes (like a new parameter in `running_game`) and wrong `cfg(feature = "desktop")`
+      # gates before tag day, when `ios` only runs on macOS.
+      - name: iOS tests (Rust half)
+        if: matrix.alvo == 'linux-x86_64'
+        shell: bash
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: cargo test --release --locked -p zeebx-ios
+
       - name: The binary exists
         shell: bash
         run: ls -la "$BINARIO"

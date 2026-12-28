@@ -77,7 +77,7 @@ The full design is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 Most ROMs run without problems; some games may hang before starting up or while running.
 
-Games that use the Boomerang can be played with a controller compatible with motion controls, such as Wii Remote, 
+Games that use the Boomerang can be played with a real Boomerang receiver (`15a2:0003`) or with a controller compatible with motion controls, such as Wii Remote,
 Nintendo Switch Pro Controller, Dualshock 4, Dualsense, etc.
 
 3D games support experimental resolution features, and can reach resolutions of up to 4K in 16:9.
@@ -153,7 +153,11 @@ has its own step, and [`release.yml`](.github/workflows/release.yml) is the comp
   like the CI: on Arch, linuxdeploy's `strip` does not recognize the system libraries, and the Qt
   there brings plugins with dependencies linuxdeploy cannot find.
 - **Windows**: `windeployqt --release --no-translations --qmldir frontends/qt-standalone/qml
-  --dir target/qt-implantado target/release/zeebx-qt.exe`, and then `--formats nsis`.
+  --dir target/qt-implantado target/release/zeebx-qt.exe`, the MSVC runtime DLLs copied next to
+  it (`tools/ci/windows_runtime.ps1`), and then `--formats nsis`.
+  The runtime DLLs have to be app-local: Windows 10 does not ship `MSVCP140.dll` or
+  `VCRUNTIME140.dll`, and `windeployqt` only deploys `vc_redist.x64.exe` when it finds Visual
+  Studio, which does not run by itself.
 - **macOS**: `--formats app`, `macdeployqt` on the `.app`, the ad-hoc signature redone with
   `codesign --force --deep --sign -`, and the `.dmg` through `hdiutil`.
 

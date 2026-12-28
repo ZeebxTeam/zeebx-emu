@@ -1,0 +1,3 @@
+# Shell scripts stay LF on every checkout: the Windows runner converts to CRLF by default, and
+# bash stops at the first carriage return (`tools/ci/` runs there, in the Rename and Sign steps).
+*.sh text eol=lf

@@ -278,6 +278,24 @@ impl TexEnv {
                 out[3] = primary[3] * texel[3];
                 out
             }
+            gles::GL_BLEND => {
+                // The Infuse engine asks for `GL_BLEND` (`002254`), and it used to fall through
+                // to `GL_MODULATE` on both rasterizers. The formula is the extension's:
+                // `Cv = Cp·(1 − Cs) + Cc·Cs`, `Av = Ap·As` — the incoming color fades by the
+                // texel and the environment constant enters by it.
+                //
+                // Limit on record: with a `GL_ALPHA` texture `decode_texels` hands over
+                // `[255, 255, 255, a]`, so `Cs = 1` and the color comes out as the constant; the
+                // specification's BASE_ALPHA rule asks for `Cv = Cp, Av = At`. Applying that
+                // would need the base format carried down here, which the texture state does not
+                // do today, and no known game asks for the combination.
+                let mut out = primary;
+                for c in 0..3 {
+                    out[c] = primary[c] * (1.0 - texel[c]) + self.color[c] * texel[c];
+                }
+                out[3] = primary[3] * texel[3];
+                out
+            }
             gles::GL_COMBINE => self.combine(previous, primary_, texel, texels),
             // `GL_MODULATE` is the default and what games almost always use.
             _ => std::array::from_fn(|c| primary[c] * texel[c]),
@@ -2194,7 +2212,12 @@ impl GlState {
             self.dirty = true;
         }
         if mask & gles::GL_DEPTH_BUFFER_BIT != 0 {
-            self.depth.fill(self.clear_depth);
+            let clear = if gles::console_gl() {
+                gles::depth16(self.clear_depth)
+            } else {
+                self.clear_depth
+            };
+            self.depth.fill(clear);
         }
         if mask & gles::GL_STENCIL_BUFFER_BIT != 0 {
             self.stencil.fill(self.clear_stencil);
@@ -3525,6 +3548,8 @@ fn fill_affine<const SMOOTH: bool>(
 ) {
     #[cfg(test)]
     AFFINE_PATH.with(|c| c.set(c.get() + 1));
+    // ZEEBX_CONSOLE_GL: depth in 16 bits, like the console's buffer. See `gles::console_gl`.
+    let depth16 = gles::console_gl();
     let persp = 1.0 / w;
     let derivative = |channel: usize| {
         (tri.step[0] * tri.over_w[0][channel]
@@ -3580,6 +3605,7 @@ fn fill_affine<const SMOOTH: bool>(
                 v = (weight[0] * ov[0] + weight[1] * ov[1] + weight[2] * ov[2]) * persp;
             }
             let z = z0 + weight[1] * dz1 + weight[2] * dz2;
+            let z = if depth16 { gles::depth16(z) } else { z };
             let index = row + x as usize;
             let z_passes = !depth_test
                 || match depth_func {
@@ -3705,6 +3731,7 @@ fn opaque_fits(uniforms: &Uniforms) -> bool {
 
 #[cfg(target_os = "vita")]
 fn fill_opaque(tri: &Prepared, uniforms: &Uniforms, band: &mut Band) {
+    let depth16 = gles::console_gl();
     let Some(texture) = uniforms.texture else {
         return;
     };
@@ -3743,6 +3770,7 @@ fn fill_opaque(tri: &Prepared, uniforms: &Uniforms, band: &mut Band) {
             let z = tri.screen[0][2]
                 + bary[1] * (tri.screen[1][2] - tri.screen[0][2])
                 + bary[2] * (tri.screen[2][2] - tri.screen[0][2]);
+            let z = if depth16 { gles::depth16(z) } else { z };
             let index = row + x as usize;
             if depth_test {
                 let passes = match depth_func {
@@ -3788,6 +3816,7 @@ fn fill_opaque(tri: &Prepared, uniforms: &Uniforms, band: &mut Band) {
 
 /// Fills the part of a triangle that falls inside the band.
 fn fill_band(tri: &Prepared, uniforms: &Uniforms, band: &mut Band) {
+    let depth16 = gles::console_gl();
     // The affine shortcut samples in integers and advances `u`/`v` by addition. In the test the
     // worst channel ended up two levels from bilinear. That changes pixels, so it stays on the
     // Vita, where filling is the game's path. Elsewhere the general loop remains.
@@ -3842,6 +3871,7 @@ fn fill_band(tri: &Prepared, uniforms: &Uniforms, band: &mut Band) {
             let z = tri.screen[0][2]
                 + bary[1] * (tri.screen[1][2] - tri.screen[0][2])
                 + bary[2] * (tri.screen[2][2] - tri.screen[0][2]);
+            let z = if depth16 { gles::depth16(z) } else { z };
             let index = row + x as usize;
 
             let inv_w = bary[0] * tri.screen[0][3]
@@ -4856,6 +4886,19 @@ mod tests {
         env.define(gles::GL_OPERAND0_ALPHA, gles::GL_SRC_COLOR, 0.0);
         let texel = [0.2, 0.4, 0.6, 0.8];
         assert_eq!(env.apply([0.0; 4], texel), texel);
+    }
+
+    /// `GL_BLEND` mixes the incoming color with the environment constant, weighed by the texel.
+    /// The Infuse engine asks for this mode and it used to fall through to `GL_MODULATE`.
+    #[test]
+    fn blend_mixes_the_incoming_color_with_the_constant_weighed_by_the_texel() {
+        let mut env = TexEnv::with_mode(gles::GL_BLEND);
+        env.color = [0.0, 0.0, 1.0, 1.0];
+        // Red fades by the grey texel's half and blue enters by it; alpha multiplies.
+        assert_eq!(
+            env.apply([1.0, 0.0, 0.0, 1.0], [0.5, 0.5, 0.5, 0.5]),
+            [0.5, 0.0, 0.5, 0.5]
+        );
     }
 
     /// QX's unit 1: `ADD_SIGNED` of the color texture with what came out of unit 0 (the light's

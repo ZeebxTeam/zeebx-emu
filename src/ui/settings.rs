@@ -333,6 +333,13 @@ pub struct Settings {
     /// How the library shows the games.
     #[serde(rename = "biblioteca")]
     pub library: LibraryMode,
+    /// The list names each game after its folder or file, instead of the Z-Wheel's official name.
+    ///
+    /// It exists because the Z-Wheel's catalog has mistakes ("Prey 2 Evil" for "Prey Evil") and
+    /// leaves the collection's prefix out of the title ("Baja" for "Zeebo Extreme Baja", which
+    /// scatters those games through the list). Off, the list shows what the Z-Wheel says, which is
+    /// what it always did. See [`crate::ui::zwheel_metadata::title_of`].
+    pub game_names_from_file: bool,
     #[serde(rename = "movimento")]
     pub motion: Motion,
     /// The main window's bars that are hidden via the View menu.
@@ -353,6 +360,135 @@ pub struct Settings {
     /// The version in which the startup notice was dismissed for good. Another version shows it again.
     #[serde(rename = "aviso_dispensado_na_versao")]
     pub notice_dismissed_in_version: Option<String>,
+    /// Preferences for the dedicated HTPC / 10-foot interface (`zeebx-htpc`).
+    ///
+    /// Stored in the same `settings.json` so both `zeebx-qt` and `zeebx-htpc` share the library,
+    /// emulation, audio, input and save settings while keeping TV-only choices separate from the
+    /// desktop window geometry.
+    pub htpc: HtpcSettings,
+    /// The games marked as favorites, by [`crate::library::game_key`] — the ClassID when the game
+    /// has one —, so renaming or moving a package keeps the mark. In the shared file and not under
+    /// `htpc`: they are the player's, whichever interface marked them.
+    pub favorites: std::collections::BTreeSet<String>,
+}
+
+/// Preferences specific to the HTPC frontend (`zeebx-htpc`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HtpcSettings {
+    /// Active HTPC theme key (`"xwheel"` by default, or the folder name of an external theme in
+    /// `htpc-themes/`).
+    pub theme: String,
+    /// Per-theme color overrides, keyed by HTPC theme id.
+    ///
+    /// Keeps each HTPC theme's palette and optional accent color independent so switching between
+    /// community themes preserves the user's color choice for each one.
+    pub theme_colors: std::collections::BTreeMap<String, HtpcThemeColors>,
+    /// Controller button prompt style shown in the footer and dialogs.
+    pub prompts: PromptStyle,
+    /// Gamepad shortcut that toggles the in-game Quick Menu without colliding with the Zeebo's
+    /// `HOME` button.
+    pub quick_menu: QuickMenuCombo,
+    /// Safe-area margin for TVs with overscan, as a percentage of the screen (0..=8).
+    pub overscan_percent: u8,
+    /// Play subtle navigation feedback sounds in the HTPC interface.
+    pub ui_sounds: bool,
+    /// Volume of those sounds, 0..=100.
+    pub ui_sound_volume: u8,
+    /// Play the background music in the library (never during a game).
+    pub music: bool,
+    /// Volume of the background music, 0..=100.
+    pub music_volume: u8,
+    /// Show the controllers' battery as a percentage next to its icon. Off: the icon and its
+    /// color say enough from the couch.
+    pub battery_percent: bool,
+    /// Paint the light bar of DualSense and DUALSHOCK 4 pads with the theme's accent color.
+    /// Off: the pads go back to their own blue, and the emulator leaves them alone.
+    pub controller_light: bool,
+}
+
+impl Default for HtpcSettings {
+    fn default() -> Self {
+        Self {
+            theme: crate::ui::htpc_themes::DEFAULT_THEME_ID.to_string(),
+            theme_colors: std::collections::BTreeMap::new(),
+            prompts: PromptStyle::Auto,
+            quick_menu: QuickMenuCombo::L3R3,
+            overscan_percent: 0,
+            ui_sounds: true,
+            ui_sound_volume: 70,
+            music: true,
+            music_volume: 35,
+            battery_percent: false,
+            controller_light: true,
+        }
+    }
+}
+
+/// Color configuration stored per HTPC theme.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HtpcThemeColors {
+    /// Palette key: `None` uses the theme's default palette, `"global"` follows `Settings::theme`,
+    /// or any key from the HTPC theme's own `palettes` or `temas/*.json`.
+    pub palette: Option<String>,
+    /// Optional `#rrggbb` accent override for focus rings, highlights and primary buttons.
+    pub accent: Option<String>,
+}
+
+/// Button prompt icons/labels shown across the HTPC interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptStyle {
+    /// Follow the controller that was used last: its family is detected by `gamepad-glyphs`.
+    #[default]
+    Auto,
+    Xbox,
+    PlayStation,
+    Nintendo,
+    ZPad,
+}
+
+impl PromptStyle {
+    pub const ALL: [Self; 5] = [
+        Self::Auto,
+        Self::Xbox,
+        Self::PlayStation,
+        Self::Nintendo,
+        Self::ZPad,
+    ];
+
+    pub fn key_id(self) -> &'static str {
+        match self {
+            Self::Auto => "htpc.prompts.auto",
+            Self::Xbox => "htpc.prompts.xbox",
+            Self::PlayStation => "htpc.prompts.playstation",
+            Self::Nintendo => "htpc.prompts.nintendo",
+            Self::ZPad => "htpc.prompts.zpad",
+        }
+    }
+}
+
+/// Controller combination that opens the in-game Quick Menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickMenuCombo {
+    #[default]
+    L3R3,
+    StartSelect,
+    Guide,
+}
+
+impl QuickMenuCombo {
+    pub const ALL: [Self; 3] = [Self::L3R3, Self::StartSelect, Self::Guide];
+
+    pub fn key_id(self) -> &'static str {
+        match self {
+            Self::L3R3 => "htpc.quick_combo.l3_r3",
+            Self::StartSelect => "htpc.quick_combo.start_select",
+            Self::Guide => "htpc.quick_combo.guide",
+        }
+    }
 }
 
 /// The game window's keys that can be changed, by the mapping's key name (`F9`).
@@ -375,16 +511,16 @@ pub struct Shortcuts {
     /// [`crate::speed::rewind`].
     #[serde(rename = "voltar")]
     pub rewind: Vec<Source>,
-    /// Restart the open game, right away. Keyboard only, like the screenshot; empty is no key.
+    /// Restart the open game, right away. Empty is no key. A controller button can be bound in
+    /// [`Shortcuts::buttons`].
     #[serde(rename = "reiniciar")]
     pub restart: String,
     /// The game window's save states: save to the chosen slot, load from it, switch slots and undo
     /// the last load. See [`crate::ui::save_slots`].
     ///
     /// **A [`KeyCombo`], and not a single key**, unlike the ones above: on the Mac the F keys are
-    /// for brightness, volume and Mission Control, and the convention there uses ⌘. Keyboard only,
-    /// like the screenshot: a controller button that saves or loads a state is easy to press by
-    /// accident. Empty is no key.
+    /// for brightness, volume and Mission Control, and the convention there uses ⌘. A controller
+    /// button can be bound in [`Shortcuts::buttons`]. Empty is no key.
     #[serde(rename = "salvar_estado")]
     pub save_state: String,
     #[serde(rename = "carregar_estado")]
@@ -395,6 +531,41 @@ pub struct Shortcuts {
     pub previous_slot: String,
     #[serde(rename = "desfazer_carregar")]
     pub undo_load: String,
+    /// Controller buttons assigned to the shortcuts that keep their keyboard key in the fields
+    /// above. Fast-forward and rewind already carry their controller buttons in their own source
+    /// lists; these are the extra sources for the rest.
+    #[serde(default)]
+    pub buttons: ShortcutButtons,
+}
+
+/// Controller bindings for the shortcuts that are primarily keyboard keys.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShortcutButtons {
+    pub screenshot: Vec<Source>,
+    pub restart: Vec<Source>,
+    pub save_state: Vec<Source>,
+    pub load_state: Vec<Source>,
+    pub next_slot: Vec<Source>,
+    pub previous_slot: Vec<Source>,
+    pub undo_load: Vec<Source>,
+}
+
+impl ShortcutButtons {
+    /// Every controller source assigned to any of these shortcuts.
+    pub fn all(&self) -> impl Iterator<Item = &Source> {
+        [
+            &self.screenshot,
+            &self.restart,
+            &self.save_state,
+            &self.load_state,
+            &self.next_slot,
+            &self.previous_slot,
+            &self.undo_load,
+        ]
+        .into_iter()
+        .flat_map(|sources| sources.iter())
+    }
 }
 
 impl Shortcuts {
@@ -442,7 +613,10 @@ impl Shortcuts {
     /// once: fast-forward and, say, jump. The shortcut wins, and the editor warns about the
     /// conflict.
     pub fn reserved(&self) -> impl Iterator<Item = &Source> {
-        self.fast_forward.iter().chain(&self.rewind)
+        self.fast_forward
+            .iter()
+            .chain(&self.rewind)
+            .chain(self.buttons.all())
     }
 }
 
@@ -458,6 +632,7 @@ impl Default for Shortcuts {
             next_slot: Self::DEFAULT_NEXT_SLOT.to_string(),
             previous_slot: Self::DEFAULT_PREVIOUS_SLOT.to_string(),
             undo_load: Self::DEFAULT_UNDO_LOAD.to_string(),
+            buttons: ShortcutButtons::default(),
         }
     }
 }
@@ -782,6 +957,22 @@ pub enum LibraryMode {
     Grid,
     /// One game at a time, Z-Wheel style: the logo reel on top and the boxes passing by.
     Slider,
+    /// One game per row: the small box on the left, the name and the description beside it.
+    List,
+}
+
+impl LibraryMode {
+    /// The layouts in the order the settings offer them, which is also the order QML numbers them
+    /// in `Library.libraryMode`.
+    pub const ALL: [Self; 3] = [Self::Grid, Self::Slider, Self::List];
+
+    pub fn key_id(self) -> &'static str {
+        match self {
+            Self::Grid => "settings.library_view.grid",
+            Self::Slider => "settings.library_view.slider",
+            Self::List => "settings.library_view.list",
+        }
+    }
 }
 
 /// The game's pace: the frame limit and the draw skip. See [`crate::speed`].
@@ -935,10 +1126,24 @@ impl Settings {
         // default of a new field is not always empty.
         settings.controls.adopt();
         settings.adopt_legacy_limit();
+        settings.adopt_legacy_htpc_theme();
         if let Some(json_text) = &json_text {
             settings.adopt_new_shortcuts(json_text, path);
         }
         settings
+    }
+
+    /// The built-in HTPC theme was called `zwheel-hd` before it became X-Wheel: a file that names
+    /// it gets the new id, and its colors move with it. Without this, the theme would still open —
+    /// an unknown id falls back to the built-in one — but its palette and accent would be lost.
+    fn adopt_legacy_htpc_theme(&mut self) {
+        use crate::ui::htpc_themes::{DEFAULT_THEME_ID, LEGACY_DEFAULT_THEME_ID};
+        if self.htpc.theme == LEGACY_DEFAULT_THEME_ID {
+            self.htpc.theme = DEFAULT_THEME_ID.to_string();
+        }
+        if let Some(colors) = self.htpc.theme_colors.remove(LEGACY_DEFAULT_THEME_ID) {
+            self.htpc.theme_colors.entry(DEFAULT_THEME_ID.to_string()).or_insert(colors);
+        }
     }
 
     /// A new shortcut arrives without a key for anyone who already uses its default key on a
@@ -1110,8 +1315,10 @@ mod tests {
                 next_slot: "Alt+Shift+CloseBracket".into(),
                 previous_slot: String::new(),
                 undo_load: "Cmd+Z".into(),
+                buttons: ShortcutButtons::default(),
             },
             library: LibraryMode::Slider,
+            game_names_from_file: true,
             motion: Motion {
                 calibration_notice: false,
             },
@@ -1168,10 +1375,52 @@ mod tests {
             },
             updates: Updates { on_launch: false, channel: UpdateChannel::Nightly },
             notice_dismissed_in_version: Some("0.1.0".into()),
+            htpc: HtpcSettings {
+                theme: "xwheel".into(),
+                theme_colors: [(
+                    "xwheel".to_string(),
+                    HtpcThemeColors {
+                        palette: Some("azul".into()),
+                        accent: Some("#e8531e".into()),
+                    },
+                )]
+                .into(),
+                prompts: PromptStyle::PlayStation,
+                quick_menu: QuickMenuCombo::StartSelect,
+                overscan_percent: 2,
+                ui_sounds: false,
+                ui_sound_volume: 40,
+                music: false,
+                music_volume: 80,
+                battery_percent: true,
+                controller_light: true,
+            },
+            favorites: ["01081970".to_string(), "zeebx_golf".to_string()].into(),
         };
         settings.save_to(&path).unwrap();
 
         assert_eq!(Settings::load_from(&path), settings);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file from before X-Wheel names its old id: it gets the new one, colors included.
+    #[test]
+    fn the_old_htpc_theme_id_becomes_xwheel() {
+        let dir = std::env::temp_dir().join(format!("zeebx-htpc-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r##"{ "htpc": { "theme": "zwheel-hd", "theme_colors": { "zwheel-hd": { "accent": "#22c55e" } } } }"##,
+        )
+        .unwrap();
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.htpc.theme, "xwheel");
+        assert_eq!(settings.htpc.theme_colors["xwheel"].accent.as_deref(), Some("#22c55e"));
+        assert!(!settings.htpc.theme_colors.contains_key("zwheel-hd"));
+        // A community theme keeps its id.
+        std::fs::write(&path, r#"{ "htpc": { "theme": "minimal-grid" } }"#).unwrap();
+        assert_eq!(Settings::load_from(&path).htpc.theme, "minimal-grid");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1212,6 +1461,33 @@ mod tests {
         create.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), create);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The list is the newest library layout, and the two older ones keep the names they were
+    /// stored with: `grade` and `slider`. The new one is written in English, like the other
+    /// values added after the codebase moved.
+    #[test]
+    fn the_list_layout_is_new_and_the_old_ones_keep_their_names() {
+        let library = |text: &str| serde_json::from_str::<Settings>(text).unwrap().library;
+        assert_eq!(library(r#"{ "biblioteca": "grade" }"#), LibraryMode::Grid);
+        assert_eq!(library(r#"{ "biblioteca": "slider" }"#), LibraryMode::Slider);
+        assert_eq!(library(r#"{ "biblioteca": "list" }"#), LibraryMode::List);
+
+        let saved = Settings { library: LibraryMode::List, ..Settings::default() };
+        let value = serde_json::to_value(saved).unwrap();
+        assert_eq!(value["biblioteca"], "list");
+    }
+
+    /// The names come from the Z-Wheel unless asked otherwise, which is what every file from
+    /// before the option means; and the choice is stored in English, like the other fields added
+    /// after the codebase moved.
+    #[test]
+    fn the_names_are_the_z_wheels_unless_the_file_asks_otherwise() {
+        let loaded: Settings = serde_json::from_str(r#"{ "biblioteca": "list" }"#).unwrap();
+        assert!(!loaded.game_names_from_file);
+
+        let saved = Settings { game_names_from_file: true, ..Settings::default() };
+        assert_eq!(serde_json::to_value(saved).unwrap()["game_names_from_file"], true);
     }
 
     /// Whoever has a `settings.json` from before the screenshot gets F9 and the default folder,
@@ -1404,6 +1680,43 @@ mod tests {
         let player = loaded.controls.player(0).unwrap();
         assert_eq!(player.axes, crate::input::bindings::Player::default_axes());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_controller_shortcut_button_is_optional_and_reserved() {
+        let old: Settings = serde_json::from_str(r#"{"atalhos": {"screenshot": "F12"}}"#).unwrap();
+        assert_eq!(old.shortcuts.screenshot, "F12");
+        assert!(old.shortcuts.buttons.all().next().is_none());
+
+        let mut settings = Settings::default();
+        settings.shortcuts.buttons.save_state = vec![Source::button("Select")];
+        settings.shortcuts.buttons.load_state = vec![Source::button("RightThumb")];
+        assert!(
+            settings
+                .shortcuts
+                .reserved()
+                .any(|source| source == &Source::button("Select"))
+        );
+        let value = serde_json::to_value(&settings).unwrap();
+        let loaded: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.shortcuts.buttons, settings.shortcuts.buttons);
+        assert_eq!(loaded.shortcuts.buttons.save_state, vec![Source::button("Select")]);
+    }
+
+    /// The Z-Wheel-at-startup option is off for whoever already has a `settings.json`, and its
+    /// key is frozen in the file.
+    #[test]
+    fn the_z_wheel_start_option_is_off_by_default_and_kept_in_the_file() {
+        let old: Settings = serde_json::from_str(r#"{"z_wheel": {"fim_de_vida": false}}"#).unwrap();
+        assert!(!old.z_wheel.end_of_life);
+        assert!(!old.z_wheel.start_in_z_wheel);
+
+        let mut settings = Settings::default();
+        settings.z_wheel.start_in_z_wheel = true;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["z_wheel"]["abrir_ao_iniciar"], true);
+        let loaded: Settings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.z_wheel, settings.z_wheel);
     }
 
     #[test]
