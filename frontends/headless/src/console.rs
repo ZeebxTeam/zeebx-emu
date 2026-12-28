@@ -6,6 +6,7 @@
 //! paints; the one without calls the same [`Console::step`] and writes.
 
 use std::collections::HashSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -18,6 +19,92 @@ use zeebx::ui::settings::Settings;
 
 use crate::config::Headless;
 use crate::host_input::{self, Keyboard};
+
+/// State files to restore at startup or write during this invocation.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct StateOptions {
+    pub restore: Option<PathBuf>,
+    pub save: Option<PathBuf>,
+    pub save_after_ms: Option<u32>,
+}
+
+const MAX_STATE_BYTES: u64 = 128 * 1024 * 1024;
+
+fn recover_state_backup(path: &Path) {
+    let backup = path.with_extension("zbxstate.bak");
+    if !path.exists() && backup.is_file() {
+        let _ = std::fs::rename(backup, path);
+    }
+}
+
+fn read_state_file(path: &Path) -> Result<Vec<u8>, String> {
+    recover_state_backup(path);
+    let metadata =
+        std::fs::metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("{}: not a regular state file", path.display()));
+    }
+    if metadata.len() == 0 {
+        return Err(format!("{}: the save state is empty", path.display()));
+    }
+    if metadata.len() > MAX_STATE_BYTES {
+        return Err(format!(
+            "{}: the save state exceeds the {} MB limit",
+            path.display(),
+            MAX_STATE_BYTES / (1024 * 1024)
+        ));
+    }
+    std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn write_state_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.is_empty() {
+        return Err("the core returned an empty save state".to_string());
+    }
+    if bytes.len() as u64 > MAX_STATE_BYTES {
+        return Err(format!(
+            "the save state exceeds the {} MB limit",
+            MAX_STATE_BYTES / (1024 * 1024)
+        ));
+    }
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    recover_state_backup(path);
+    if path.exists() && !path.is_file() {
+        return Err(format!("{}: not a regular state file", path.display()));
+    }
+
+    // Keep the last valid file until the replacement is fully written. The backup also recovers
+    // automatically if the process stops between the two renames.
+    let temporary = path.with_extension("zbxstate.tmp");
+    let backup = path.with_extension("zbxstate.bak");
+    let _ = std::fs::remove_file(&temporary);
+    {
+        let mut file = std::fs::File::create(&temporary)
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+        file.write_all(bytes)
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+        file.sync_all()
+            .map_err(|error| format!("{}: {error}", temporary.display()))?;
+    }
+    let _ = std::fs::remove_file(&backup);
+    if path.exists() {
+        std::fs::rename(path, &backup).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        if backup.exists() {
+            let _ = std::fs::rename(&backup, path);
+        }
+        return Err(format!("{}: {error}", path.display()));
+    }
+    let _ = std::fs::remove_file(backup);
+    Ok(())
+}
 
 /// Why the loop ended.
 pub enum LoopEnd {
@@ -57,6 +144,7 @@ pub struct Console {
     ahead: bool,
     /// When to stop, in milliseconds of the game clock. `None` runs until closed.
     clock_limit: Option<u32>,
+    state_options: StateOptions,
 }
 
 impl Console {
@@ -91,7 +179,12 @@ impl Console {
             delivered: HashSet::new(),
             last: Instant::now(),
             ahead: false,
+            state_options: StateOptions::default(),
         }
+    }
+
+    pub fn set_state_options(&mut self, options: StateOptions) {
+        self.state_options = options;
     }
 
     /// Whether the game is ahead of the wall clock.
@@ -106,6 +199,36 @@ impl Console {
 
     pub fn session_mut(&mut self) -> Option<&mut Session> {
         self.session.as_mut()
+    }
+
+    /// Saves once the requested game time is reached, or on any graceful exit.
+    pub fn save_state_if_due(&mut self, on_exit: bool) -> Result<bool, String> {
+        let Some(path) = self.state_options.save.clone() else {
+            return Ok(false);
+        };
+        let after_ms = self.state_options.save_after_ms;
+        let (captured_ms, bytes_written) = {
+            let Some(session) = self.session.as_mut() else {
+                return Ok(false);
+            };
+            if !on_exit && after_ms.is_none_or(|limit| session.clock_ms() < limit) {
+                return Ok(false);
+            }
+            session.can_save()?;
+            session.resume_context();
+            session.materialize_gl_frame();
+            let captured_ms = session.clock_ms();
+            let bytes = session.save_state();
+            write_state_file(&path, &bytes)?;
+            (captured_ms, bytes.len())
+        };
+        self.state_options.save = None;
+        self.state_options.save_after_ms = None;
+        eprintln!(
+            "state: saved {bytes_written} bytes at game clock {captured_ms} ms to {}",
+            path.display()
+        );
+        Ok(true)
     }
 
     /// Opens a game. One that was already running is dropped — it is what the console does.
@@ -166,6 +289,19 @@ impl Console {
 
         eprintln!("running: {}", session.title());
         self.session = Some(session);
+        if let Some(state_path) = self.state_options.restore.take() {
+            let bytes = read_state_file(&state_path)?;
+            let session = self.session.as_mut().expect("session was just opened");
+            session.resume_context();
+            session
+                .restore_state(&bytes)
+                .map_err(|error| format!("{}: {error}", state_path.display()))?;
+            eprintln!(
+                "state: restored {} at game clock {} ms",
+                state_path.display(),
+                session.clock_ms()
+            );
+        }
         self.prior = Default::default();
         self.delivered.clear();
         self.keyboard.release_all();
@@ -333,5 +469,56 @@ mod tests {
             transitions(&mut delivered, HashSet::new()),
             vec![(input::avk::UP, false)]
         );
+    }
+
+    fn state_test_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("zeebx-headless-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn state_file_replacement_keeps_a_valid_file_and_recovers_backups() {
+        let directory = state_test_dir("state-io");
+        let path = directory.join("slot.zbxstate");
+        write_state_file(&path, b"first state").unwrap();
+        write_state_file(&path, b"replacement state").unwrap();
+        assert_eq!(read_state_file(&path).unwrap(), b"replacement state");
+
+        let backup = path.with_extension("zbxstate.bak");
+        std::fs::rename(&path, &backup).unwrap();
+        assert_eq!(read_state_file(&path).unwrap(), b"replacement state");
+        assert!(path.is_file());
+        assert!(!backup.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn state_writer_does_not_replace_directories() {
+        let directory = state_test_dir("state-directory");
+        let destination = directory.join("existing-directory");
+        std::fs::create_dir_all(&destination).unwrap();
+        assert!(write_state_file(&destination, b"state")
+            .unwrap_err()
+            .contains("not a regular state file"));
+        assert!(destination.is_dir());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn state_reader_rejects_empty_and_oversized_files_before_reading() {
+        let directory = state_test_dir("state-limits");
+        let empty = directory.join("empty.zbxstate");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(read_state_file(&empty).unwrap_err().contains("empty"));
+
+        let large = directory.join("large.zbxstate");
+        std::fs::File::create(&large)
+            .unwrap()
+            .set_len(MAX_STATE_BYTES + 1)
+            .unwrap();
+        assert!(read_state_file(&large).unwrap_err().contains("128 MB"));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

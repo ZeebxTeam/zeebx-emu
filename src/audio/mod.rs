@@ -56,7 +56,9 @@ pub mod soundfont {
     pub const BANK_RATE: u32 = 44_100;
 
     /// Without a bank there is nothing to configure; it exists so the frontend needs no `cfg`.
-    pub fn set_rate(_rate: u32) {}
+    pub fn set_rate(_rate: u32) -> bool {
+        true
+    }
 
     /// Without a bank there is nothing to configure; it exists so the frontend needs no `cfg`.
     pub fn set_voices(_voices: usize) {}
