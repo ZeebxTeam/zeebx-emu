@@ -56,6 +56,7 @@
   "controls.boomerang.gain": "Boomerang gain: {n}%",
   "controls.boomerang.calibrate_refused": "Calibration refused: the controller was not lying still with the buttons up.",
   "controls.boomerang.calibrate_reset": "No calibration",
+  "controls.boomerang.recalibrate_needed": "Your old motion calibration was discarded. Calibrate the controller again.",
   "controls.boomerang.calibrating": "Calibrating… don't move the controller.",
   "controls.boomerang.no_device": "No controller with a sensor: the Boomerang stays still, with only the mapped buttons",
   "controls.boomerang.no_sensor": "{nome} has no motion sensor the emulator can read: the Boomerang stays still, with only the buttons",

@@ -281,6 +281,11 @@ fn main() -> ExitCode {
                     "    motion: {}",
                     desktop.port_motion_diagnostic(&settings.controls, port)
                 );
+                if player.needs_recalibration {
+                    println!(
+                        "    motion calibration: NEEDS RECALIBRATION (old calibration discarded)"
+                    );
+                }
             }
             // With `--read`, it stays a while showing what comes in: it is the only way to tell
             // "the controller is not seen" from "the controller is seen and the mapping does not

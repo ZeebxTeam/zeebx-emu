@@ -139,7 +139,7 @@ capture), not the games' 60 packet units per g. With the old 60 the default read
 steering right reached only about four fifths of the travel, and CNK's calibration had little
 margin. `parse_report` now converts with 45.3 and the packet still emits the games' 60 units/g, so
 an uncalibrated receiver rests at 1 g. A saved calibration from before the fix carries
-`units_per_g_mg = 0` and is fed the legacy 60-unit scale when applied.
+`units_per_g_mg = 0`; on load it is discarded and the settings ask for recalibration.
 
 The real receiver's reader also runs a low-pass (`ALPHA 0.35`, about 50 ms at 125 Hz) and an output
 hysteresis (`0.02 g`, about one raw count) so report jitter does not look like motion while the

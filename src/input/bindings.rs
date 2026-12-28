@@ -217,6 +217,10 @@ pub struct Player {
     #[serde(default)]
     #[serde(rename = "calibracao_movimento")]
     pub motion_calibration: MotionCalibration,
+    /// Set when an older saved motion calibration was discarded and the player must calibrate
+    /// the controller again.
+    #[serde(default)]
+    pub needs_recalibration: bool,
     /// How much the calibrated Boomerang tilt is scaled before it reaches the game, in percent.
     ///
     /// `100` is the physically correct scale: a Boomerang lying on the table is `1 g`. A smaller
@@ -258,9 +262,9 @@ pub struct MotionCalibration {
     /// How much the sensor measures for 1 g, in mg.
     #[serde(rename = "escala_mg")]
     pub scale_mg: i32,
-    /// Marker of the real Boomerang unit correction: `45_300` for a calibration taken after
-    /// `parse_report` switched to 45.3 counts/g; zero is an older save (60 units/g), converted
-    /// when applied to the real receiver. Other sensors ignore this field.
+    /// Marker of the unit correction: `45_300` for a calibration taken after `parse_report`
+    /// switched to 45.3 counts/g. Zero marks an older save; `Player::adopt` discards it and asks
+    /// for recalibration, since its axes no longer match the orientation-first pipeline.
     #[serde(default)]
     pub units_per_g_mg: i32,
 }
@@ -377,6 +381,7 @@ impl Default for Player {
             axis_keys: BTreeMap::new(),
             analog_modifier_percent: default_analog_modifier_percent(),
             motion_calibration: MotionCalibration::default(),
+            needs_recalibration: false,
             motion_gain_percent: default_motion_gain_percent(),
             turbo: TurboMode::Off,
             turbo_button: default_turbo_button(),
@@ -901,6 +906,7 @@ impl Controls {
             player.migrate_action_buttons();
             player.migrate_controller_device();
             player.migrate_wiimote_buttons();
+            player.discard_legacy_calibration();
         }
         while self.players.len() < crate::input::PORTS {
             self.players.push(Player {
@@ -950,6 +956,26 @@ impl Player {
             .any(|source| matches!(source, Source::Button { name } if name.starts_with("Wii")));
         if wiimote && !has_wiimote_button {
             self.add_wiimote_buttons();
+        }
+    }
+
+    /// Drops a calibration saved before the unit marker existed and flags the player for
+    /// recalibration.
+    ///
+    /// Those calibrations were measured before orientation was applied before calibration, so
+    /// their per-axis offsets no longer match. Discard them instead of guessing the old order
+    /// and ask the player to calibrate again.
+    fn discard_legacy_calibration(&mut self) {
+        if self.motion_calibration != MotionCalibration::default()
+            && self.motion_calibration.units_per_g_mg == 0
+        {
+            self.motion_calibration = MotionCalibration::default();
+            self.needs_recalibration = true;
+            crate::logging!(
+                crate::logging::Level::Warning,
+                "controles",
+                "discarded an old motion calibration; calibrate the controller again"
+            );
         }
     }
 }

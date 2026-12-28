@@ -849,6 +849,14 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
+                                visible: window.dependsOn([cfg.version], cfg.needsRecalibration())
+                                color: Theme.warning
+                                wrapMode: Text.Wrap
+                                horizontalAlignment: Text.AlignHCenter
+                                text: window.tr("controls.boomerang.recalibrate_needed")
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
                                 visible: window.dependsOn([controlsTab.tick], cfg.calibrationRejected() && !cfg.calibrating())
                                 color: Theme.warning
                                 text: window.tr("controls.boomerang.calibrate_refused")

@@ -56,6 +56,7 @@
   "controls.boomerang.gain": "Ganancia del Boomerang: {n}%",
   "controls.boomerang.calibrate_refused": "Calibración rechazada: el mando no estaba quieto con los botones hacia arriba.",
   "controls.boomerang.calibrate_reset": "Sin calibración",
+  "controls.boomerang.recalibrate_needed": "Tu calibración antigua de movimiento fue descartada. Vuelve a calibrar el mando.",
   "controls.boomerang.calibrating": "Calibrando… no muevas el mando.",
   "controls.boomerang.no_device": "Ningún mando con sensor: el Boomerang se queda quieto, solo con los botones asignados",
   "controls.boomerang.no_sensor": "{nome} no tiene sensor de movimiento que el emulador sepa leer: el Boomerang se queda quieto, solo con los botones",

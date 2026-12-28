@@ -398,21 +398,9 @@ impl DesktopInput {
             return AT_REST;
         };
         // Orientation comes before calibration: the calibration is stored against the
-        // Boomerang frame, not against whatever the controller's driver reports.
+        // Boomerang frame, not against whatever the controller's driver reports. Legacy saved
+        // calibrations are discarded on load by `Controls::adopt` and ask for recalibration.
         let raw = to_boomerang(frame_for_sensor(&sensor), raw);
-        let raw = if matches!(sensor, PortSensor::RealBoomerang(_))
-            && controls.player(port).is_some_and(|player| {
-                player.motion_calibration != MotionCalibration::default()
-                    && player.motion_calibration.units_per_g_mg == 0
-            })
-        {
-            // A calibration saved before the receiver's units were corrected was computed
-            // with 60 units/g. Feed it the same scale so it still maps rest to 1 g.
-            let legacy = crate::input::real_boomerang::UNITS_PER_G / 60.0;
-            [raw[0] * legacy, raw[1] * legacy, raw[2] * legacy]
-        } else {
-            raw
-        };
         let [x, y, z] = controls.player(port).map_or(raw, |player| {
             player.apply_motion_gain(player.motion_calibration.apply(raw))
         });

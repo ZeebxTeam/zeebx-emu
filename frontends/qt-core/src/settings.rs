@@ -433,6 +433,11 @@ pub mod qobject {
         #[cxx_name = "calibrationRejected"]
         fn calibration_rejected(self: &SettingsModel) -> bool;
 
+        /// Whether an older saved motion calibration was discarded and must be redone.
+        #[qinvokable]
+        #[cxx_name = "needsRecalibration"]
+        fn needs_recalibration(self: &SettingsModel) -> bool;
+
         /// The port's motion gain in percent.
         #[qinvokable]
         #[cxx_name = "motionGainPercent"]
@@ -2282,11 +2287,9 @@ impl qobject::SettingsModel {
                     });
                     match MotionCalibration::from_rest(media) {
                         Some(calibration) => {
-                            emu_core
-                                .settings
-                                .controls
-                                .player_mut(port)
-                                .motion_calibration = calibration;
+                            let player = emu_core.settings.controls.player_mut(port);
+                            player.motion_calibration = calibration;
+                            player.needs_recalibration = false;
                             rejected = Some(false);
                             changed = true;
                         }
@@ -2609,6 +2612,17 @@ impl qobject::SettingsModel {
         self.rust().calibration_rejected
     }
 
+    pub fn needs_recalibration(&self) -> bool {
+        let port = self.port();
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .controls
+                .player(port)
+                .is_some_and(|player| player.needs_recalibration)
+        })
+    }
+
     pub fn calibrate(mut self: Pin<&mut Self>) {
         let port = self.port();
         self.as_mut().rust_mut().calibrating =
@@ -2619,11 +2633,9 @@ impl qobject::SettingsModel {
         let port = self.port();
         self.as_mut().rust_mut().calibrating = None;
         self.with(|emu_core| {
-            emu_core
-                .settings
-                .controls
-                .player_mut(port)
-                .motion_calibration = Default::default();
+            let player = emu_core.settings.controls.player_mut(port);
+            player.motion_calibration = Default::default();
+            player.needs_recalibration = false;
         });
         self.as_mut().controls_changed();
     }
