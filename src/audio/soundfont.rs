@@ -1152,6 +1152,21 @@ mod tests {
         );
     }
 
+    /// A short effect stays on the caller's thread: the Sound is complete immediately, instead of
+    /// waiting behind a long song in the worker.
+    #[test]
+    fn a_short_bank_song_is_ready_without_the_worker() {
+        let dir = std::env::temp_dir().join("zeebx-banco-mta2-curto.sf2");
+        std::fs::write(&dir, minimal_bank()).expect("writes the bank");
+        let bank = open(&dir).expect("the minimal bank opens");
+        let sound = play_nonblocking(&bank, &one_note(0, 69, 240), 44_100).expect("plays");
+        assert!(
+            sound.reaches(sound.n_samples().saturating_sub(1)),
+            "the short song is pending on the worker"
+        );
+        let _ = std::fs::remove_file(&dir);
+    }
+
     /// The non-blocking bank path has to produce **the same samples** as the blocking one: the
     /// limiter's factor is global, so publishing windows before the end would change the audio.
     #[test]
@@ -1159,7 +1174,7 @@ mod tests {
         let dir = std::env::temp_dir().join("zeebx-banco-mta2-exato.sf2");
         std::fs::write(&dir, minimal_bank()).expect("writes the bank");
         let bank = open(&dir).expect("the minimal bank opens");
-        let bytes = one_note(0, 69, 240);
+        let bytes = one_note(0, 69, 480);
         let full = play(&bank, &bytes, 44_100).expect("blocking plays");
         let live = play_nonblocking(&bank, &bytes, 44_100).expect("non-blocking plays");
         assert_eq!((live.rate, live.channels), (full.rate, full.channels));
@@ -1184,7 +1199,7 @@ mod tests {
             return;
         };
         let bank = open(&path).expect("the bank opens");
-        let bytes = one_note(0, 69, 240);
+        let bytes = one_note(0, 69, 480);
         let full = play(&bank, &bytes, 44_100).expect("blocking plays");
         let live = play_nonblocking(&bank, &bytes, 44_100).expect("non-blocking plays");
         assert_eq!(live.n_samples(), full.n_samples());
@@ -1204,8 +1219,8 @@ mod tests {
         let dir = std::env::temp_dir().join("zeebx-banco-mta2-duas.sf2");
         std::fs::write(&dir, minimal_bank()).expect("writes the bank");
         let bank = open(&dir).expect("the minimal bank opens");
-        let first_bytes = one_note(0, 69, 240);
-        let second_bytes = one_note(0, 61, 240);
+        let first_bytes = one_note(0, 69, 480);
+        let second_bytes = one_note(0, 61, 480);
         let first_full = play(&bank, &first_bytes, 44_100).expect("first blocking plays");
         let second_full = play(&bank, &second_bytes, 44_100).expect("second blocking plays");
         let first = play_nonblocking(&bank, &first_bytes, 44_100).expect("first plays");
@@ -1237,7 +1252,7 @@ mod tests {
         let bank = open(&path).expect("the bank opens");
         // 96 ticks per beat, 120 bpm: 57600 ticks = 300 s, the MAX_SECONDS cut.
         let long = one_note(0, 69, 57_600);
-        let short = one_note(0, 61, 240);
+        let short = one_note(0, 61, 480);
         let dropped = play_nonblocking(&bank, &long, 44_100).expect("long song starts");
         assert!(!dropped.reaches(0));
         drop(dropped);

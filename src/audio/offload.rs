@@ -260,6 +260,21 @@ mod tests {
         drop(alive);
     }
 
+    /// A panic in one job must not kill the persistent worker: the next song still plays.
+    #[test]
+    fn a_panicking_job_does_not_kill_the_worker() {
+        let boom = live();
+        submit(Job::normal(Arc::downgrade(&boom), |_| panic!("boom")));
+        let (tx, rx) = mpsc::channel();
+        let after = live();
+        submit(Job::normal(Arc::downgrade(&after), move |_| {
+            let _ = tx.send(());
+        }));
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the worker survived the panic");
+        drop((boom, after));
+    }
+
     /// The wavetable and the sample bank have separate persistent threads, so the bank is not
     /// stuck at the wavetable's nice 10. The name is the observable: `zeebx-midi` vs
     /// `zeebx-soundfont`.
