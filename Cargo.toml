@@ -87,9 +87,7 @@ atualizador = ["desktop", "dep:cargo-packager-updater"]
 [dependencies]
 # The BREW platform without a host: .mod/.mif/.bar, vtables, memory map, heap, VFS and the save
 # state format. Lives in its own repository (ZeebxTeam/zeebx-core).
-# TODO: switch to `zeebx-core = "0.1.5"` from crates.io once ZeebxTeam/zeebx-core#3 is merged
-# and published; the removable-drive mounts used here are in that PR.
-zeebx-core = { git = "https://github.com/requeijaum/zeebx-core", rev = "de031f3bcccb348a2c9a50ae95225b6994744ef9" }
+zeebx-core = "0.1.5"
 # Interface types shared by the desktop and the Android frontend; doesn't open a window by itself.
 egui = { version = "0.33.3", default-features = false, features = ["default_fonts"] }
 # Host audio output. The decoding is ours: the games hand over PCM.
