@@ -1057,6 +1057,42 @@ mod tests {
         };
         assert_eq!(saved.apply([0.0, 0.0, 1.13]), [0.0, 0.0, 1.13]);
     }
+
+    #[test]
+    fn old_motion_calibrations_are_flushed_and_flagged_for_recalibration() {
+        let old = MotionCalibration {
+            zero_mg: [20, -30, 40],
+            scale_mg: 1000,
+            units_per_g_mg: 0,
+        };
+        let mut controls = Controls {
+            players: vec![Player {
+                motion_calibration: old,
+                ..Player::default()
+            }],
+        };
+        controls.adopt();
+        assert_eq!(
+            controls.players[0].motion_calibration,
+            MotionCalibration::default()
+        );
+        assert!(controls.players[0].needs_recalibration);
+
+        let new = MotionCalibration::from_rest([0.02, -0.05, 1.14]).unwrap();
+        let mut controls = Controls {
+            players: vec![Player {
+                motion_calibration: new,
+                ..Player::default()
+            }],
+        };
+        controls.adopt();
+        assert_eq!(controls.players[0].motion_calibration, new);
+        assert!(!controls.players[0].needs_recalibration);
+
+        let mut defaults = Controls::default();
+        defaults.adopt();
+        assert!(!defaults.players[0].needs_recalibration);
+    }
     use crate::input::BUTTON_NAMES;
 
     /// The index of `up` on the console's controller, so the tests do not repeat the lookup.
