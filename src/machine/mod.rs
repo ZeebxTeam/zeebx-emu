@@ -1018,6 +1018,14 @@ const MAX_TRACE: usize = 2000;
 /// `String` per call, and the emulator got slower the longer it stayed on a screen with text.
 const MAX_TEXT: usize = 64;
 
+/// How long `bgdi` may run without giving the loop back, in game milliseconds.
+///
+/// It gives it back on each presented frame, but Bennu skips presenting when nothing on screen
+/// changed (`g_screen.c`, `updaterects_count == 0`). Streets of Rage Remake's first-run dialog
+/// is such a screen: it waited for a key inside one slice, which only delivers input between
+/// slices, so it looked frozen. One frame at 60 fps.
+const BENNU_IDLE_YIELD_MS: u32 = 16;
+
 /// Cap on API calls in a single stretch — one entry into [`Machine::execute`], without yielding.
 /// The instruction budget doesn't hold back a loop that calls the API on every pass, because it is
 /// reset on every call served. The cap exists so that a repeat loop doesn't freeze the emulator,
@@ -2824,6 +2832,8 @@ pub struct Machine<C: CpuBackend> {
     /// The guest just handed over a finished frame and the window should show it
     /// before the game starts the next one. See [`Machine::present_bennu_frame`].
     yield_frame: bool,
+    /// The game clock at the last time `bgdi` gave the loop back. See [`BENNU_IDLE_YIELD_MS`].
+    bennu_yield_ms: u32,
     /// Format of the Bennu PCM stream, so a later slice does not reopen it and
     /// drop what is still queued. See [`Machine::present_bennu_audio`].
     bennu_audio_rate: u32,
@@ -3432,6 +3442,7 @@ impl<C: CpuBackend> Machine<C> {
             egl_next_handle: EGL_HANDLE_BASE,
             egl_swaps: 0,
             yield_frame: false,
+            bennu_yield_ms: 0,
             bennu_audio_rate: 0,
             bennu_audio_channels: 0,
             gl_clears: 0,
@@ -3716,6 +3727,15 @@ impl<C: CpuBackend> Machine<C> {
                         // `lr` holds the return address, with bit 0 indicating Thumb — the core
                         // understands that convention, so we pass it on as is.
                         pc = self.cpu.read_reg(Reg::Lr);
+                        // A screen `bgdi` does not redraw is not presented either: Bennu skips the
+                        // copy when no region changed. Waiting for a key there, it ran frame
+                        // after frame inside one slice, and the key never came in.
+                        if self.module.runtime == crate::loader::Runtime::Bennu
+                            && self.clock_ms().wrapping_sub(self.bennu_yield_ms)
+                                >= BENNU_IDLE_YIELD_MS
+                        {
+                            self.yield_frame = true;
+                        }
                         // A finished frame. Continuing here would run the next one inside the
                         // same slice, and the window would only see the last picture of the burst.
                         if self.yield_frame {
@@ -3724,6 +3744,7 @@ impl<C: CpuBackend> Machine<C> {
                             // would abandon them. The outermost game loop is the one that
                             // has to come back on the next pass.
                             if self.nesting == 0 {
+                                self.bennu_yield_ms = self.clock_ms();
                                 self.note_interrupted_segment(pc);
                                 return Ok(Outcome::Budget);
                             }
