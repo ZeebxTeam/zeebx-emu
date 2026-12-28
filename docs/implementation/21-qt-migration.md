@@ -611,8 +611,10 @@ it were a folder, stopping with "Not a directory".
   `opengl` go with both names: Ubuntu 24.04 calls them with `t64`, and Debian 13 without. The job
   installs the `.deb` on clean Ubuntu 24.04 and Debian 13, with `apt` resolving everything, and
   opens it on a virtual screen.
-- **Windows**: `windeployqt` gathers Qt into a folder, and the configuration tells NSIS to install
-  it next to `zeebx.exe`, with the subfolders.
+- **Windows**: `windeployqt` gathers Qt into a folder, `tools/ci/windows_runtime.ps1` copies the
+  app-local MSVC C++ runtime DLLs beside it (`Windows 10` does not ship `MSVCP140.dll` or
+  `VCRUNTIME140.dll`), and the configuration tells NSIS to install the folder next to
+  `zeebx-qt.exe`, with the subfolders.
 - **macOS**: `cargo packager` builds the `.app`, `macdeployqt` puts Qt inside, the ad-hoc signature
   is redone — on ARM, a modified binary without a valid signature is killed on opening — and
   `hdiutil` makes the `.dmg`.

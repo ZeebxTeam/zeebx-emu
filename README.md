@@ -153,7 +153,11 @@ has its own step, and [`release.yml`](.github/workflows/release.yml) is the comp
   like the CI: on Arch, linuxdeploy's `strip` does not recognize the system libraries, and the Qt
   there brings plugins with dependencies linuxdeploy cannot find.
 - **Windows**: `windeployqt --release --no-translations --qmldir frontends/qt-standalone/qml
-  --dir target/qt-implantado target/release/zeebx-qt.exe`, and then `--formats nsis`.
+  --dir target/qt-implantado target/release/zeebx-qt.exe`, the MSVC runtime DLLs copied next to
+  it (`tools/ci/windows_runtime.ps1`), and then `--formats nsis`.
+  The runtime DLLs have to be app-local: Windows 10 does not ship `MSVCP140.dll` or
+  `VCRUNTIME140.dll`, and `windeployqt` only deploys `vc_redist.x64.exe` when it finds Visual
+  Studio, which does not run by itself.
 - **macOS**: `--formats app`, `macdeployqt` on the `.app`, the ad-hoc signature redone with
   `codesign --force --deep --sign -`, and the `.dmg` through `hdiutil`.
 

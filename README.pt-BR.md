@@ -254,7 +254,7 @@ que em INI. Ver [`frontends/headless/README.md`](frontends/headless/README.md).
 
 O core Libretro é empacotado com o `.info` e pode ser instalado no RetroArch. O cartão muOS usa o
 core AArch64 em `opt/muos/share/core` e o banco MIDI é opcional. A instalação documentada está em
-[`docs/pt-BR/libretro/LIBRETRO_PLAN.md`](docs/pt-BR/libretro/LIBRETRO_PLAN.md). A playlist, o DAT e as capas de
+[`docs/libretro/LIBRETRO_PLAN.md`](docs/libretro/LIBRETRO_PLAN.md). A playlist, o DAT e as capas de
 Zeebo são gerados pelas ferramentas da pasta `tools/`.
 
 ## Plataformas
@@ -269,9 +269,9 @@ O repositório não distribui jogos. Coloque os seus em `roms/`, que é ignorada
 ## Documentação
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — como o emulador é feito
-- [docs/](docs/pt-BR/README.md) — a pesquisa: o console, a plataforma BREW, os formatos de arquivo e o
+- [docs/](docs/README.md) — a pesquisa: o console, a plataforma BREW, os formatos de arquivo e o
   estado da arte da emulação de Zeebo
-- [docs/implementacao/](docs/pt-BR/implementacao/README.md) — cada subsistema, com as decisões e o
+- [docs/implementation/](docs/implementation/README.md) — cada subsistema, com as decisões e o
   porquê de cada uma
 - [TODO.md](TODO.md) — o diário de bordo: o que está pronto, o que falta e o que já custou caro
 - [CONTRIBUTING.md](CONTRIBUTING.md) — pull requests, a branch `development` e frontends novos
@@ -285,7 +285,7 @@ O código do Zeebx é **GPL-2.0-or-later**: o texto da GPLv2 está em [LICENSE](
 são só Apache-2.0 (`ab_glyph`, `sevenz-rust2`, `zopfli`, `cpal`, `winit`…), e a Apache-2.0 combina
 com a GPLv3 mas não com a GPLv2. O "or later" é o que permite essa combinação. O frontend Qt já
 seria GPLv3 de qualquer forma, pelo Qt (ver
-[21-migracao-para-qt.md](docs/pt-BR/implementacao/21-migracao-para-qt.md)).
+[21-qt-migration.md](docs/implementation/21-qt-migration.md)).
 
 Quem quiser o Zeebx sob a GPLv2 pode compilar o código, mas não com essas dependências.
 

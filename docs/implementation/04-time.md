@@ -8,7 +8,11 @@ now_us = clock_us + instructions_executed / 528
 
 528 is the clock of the MSM7201A's ARM11 in MHz. The game's time, then, **moves with the work it
 does** — not with the host's clock. That makes execution repeatable: the same game, with the same
-input, produces the same sequence of frames, whether the host is busy or not.
+input, produces the same sequence of frames, whether the host is busy or not. And that is why
+there is no clock control for the guest (neither overclock nor underclock): without a per-frame
+cycle budget, changing the divisor does not cut work, it only relabels time — see "Why there is
+no overclock of the emulated CPU — nor underclock" in
+[19-arm-jit-and-renderers.md](19-arm-jit-and-renderers.md).
 
 `clock_us` is the part we **advance**, and it exists for two reasons.
 
