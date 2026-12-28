@@ -6,7 +6,7 @@
 
 use gilrs::{Axis, Button, Gilrs, GilrsBuilder};
 
-use crate::input::bindings::{DRAGON_DEVICE_NAME, DRAGON_LEGACY_DEVICE_NAME, Source};
+use crate::input::bindings::Source;
 
 /// SDL mapping for the **real Zeebo Dragon** (`1eaa:0135`), measured on Linux in
 /// `/dev/input/event12`.
@@ -858,6 +858,7 @@ mod xinput_guide {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::bindings::{DRAGON_DEVICE_NAME, DRAGON_LEGACY_DEVICE_NAME};
 
     #[test]
     fn two_controllers_of_the_same_model_get_different_names() {

@@ -1506,11 +1506,14 @@ fn windowless_session(
             session.set_port_motion(0, motion);
         } else if let Some(wiimotes) = &wiimote {
             // The same rotation into the Boomerang's frame of reference that the window applies.
-            let [x, y, z] = wiimotes
+            let raw = wiimotes
                 .state(0)
                 .filter(|e| e.with_accelerometer)
                 .map_or([0.0, 0.0, 1.0], |e| e.acceleration);
-            session.set_port_motion(0, [y, x, z]);
+            session.set_port_motion(
+                0,
+                ui::host_input::to_boomerang(ui::host_input::MotionFrame::WiiRemote, raw),
+            );
         } else if let Some(script) = &boomerang {
             // The last motion whose instant has already passed; before the first one, at rest
             // face up.
