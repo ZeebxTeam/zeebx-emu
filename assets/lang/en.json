@@ -58,6 +58,8 @@
   "controls.boomerang.calibrating": "Calibrating… don't move the controller.",
   "controls.boomerang.no_device": "No controller with a sensor: the Boomerang stays still, with only the mapped buttons",
   "controls.boomerang.no_sensor": "{nome} has no motion sensor the emulator can read: the Boomerang stays still, with only the buttons",
+  "controls.boomerang.real_mode": "Real Boomerang mode",
+  "controls.boomerang.real_mode_missing": "No real Boomerang receiver detected (15a2:0003).",
   "controls.boomerang.sensor": "Motion: {nome}",
   "controls.boomerang.sensor_denied": "{nome}: no permission to read the motion sensor",
   "controls.boomerang.sensor_waiting": "{nome} connected, waiting for the motion sensor",
