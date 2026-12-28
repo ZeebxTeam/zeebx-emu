@@ -4,8 +4,6 @@ A survey of what exists today, publicly, about the Zeebo (TecToy, 2009) and abou
 BREW / MSM7201A platform it uses — with the relevant material mirrored locally in `docs/vendor/`.
 That directory is local only and is not versioned.
 
-The original Portuguese versions of these documents are archived in [`pt-BR/`](pt-BR/).
-
 ## Short conclusion
 
 Emulating the Zeebo **is not emulating a console**, it is **reimplementing Qualcomm BREW 4.0.2**.
