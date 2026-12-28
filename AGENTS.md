@@ -240,9 +240,10 @@ human it is worth dispatching that workflow before the tag. You can't dispatch i
 and docs are in English. The user-facing text of the interfaces goes through `assets/lang/`
 (`pt-BR`, `en`, `es`, `es-MX`); a new UI string goes into the catalog, not into the code.
 
-**The Portuguese originals are a frozen record.** `README.pt-BR.md` and `docs/pt-BR/` keep the
-documentation as it was in v0.5.1, when the codebase moved to English. They are not updated:
-change the English version only.
+**The documentation is only in English.** The Portuguese originals that lived in `docs/pt-BR/` were
+removed: two copies meant one of them was always out of date. They are in the git history, up to
+v0.8.0. What is left in Portuguese is the front door, `README.pt-BR.md` and
+`CONTRIBUTING.md`, which link to the English documents.
 
 **A comment explains why, not what.** The code already says what it does. What gets lost is the
 reason: the measurement that killed the hypothesis, the defect the line prevents, the path that
