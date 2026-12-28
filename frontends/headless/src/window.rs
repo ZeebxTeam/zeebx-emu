@@ -442,6 +442,11 @@ impl ApplicationHandler for App {
         if let Err(error) = self.console.open(&first) {
             return self.die(run_loop, &format!("{}: {error}", first.display()));
         }
+        match self.console.save_state_if_due(false) {
+            Ok(true) => run_loop.exit(),
+            Ok(false) => {}
+            Err(error) => self.die(run_loop, &format!("could not save state: {error}")),
+        }
     }
 
     fn window_event(
@@ -486,9 +491,17 @@ impl ApplicationHandler for App {
             LoopEnd::Continue => {}
             LoopEnd::Finished(reason) => {
                 eprintln!("stopped: {reason}");
+                if let Err(error) = self.console.save_state_if_due(true) {
+                    return self.die(run_loop, &format!("could not save state: {error}"));
+                }
                 return run_loop.exit();
             }
             LoopEnd::Error(error) => return self.die(run_loop, &error),
+        }
+        match self.console.save_state_if_due(false) {
+            Ok(true) => return run_loop.exit(),
+            Ok(false) => {}
+            Err(error) => return self.die(run_loop, &format!("could not save state: {error}")),
         }
         // Ahead, the game has no new frame to show: sleeping an instant gives the machine back
         // instead of spinning the loop for nothing. With vsync on, the frame swap is what holds
@@ -502,6 +515,12 @@ impl ApplicationHandler for App {
 
     /// The context and the painter are released here, with the loop still standing.
     fn exiting(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop) {
+        if self.code == ExitCode::SUCCESS {
+            if let Err(error) = self.console.save_state_if_due(true) {
+                eprintln!("error: could not save state: {error}");
+                self.code = ExitCode::FAILURE;
+            }
+        }
         self.console.close();
         if let Some(window) = self.window.take() {
             window.release();

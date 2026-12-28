@@ -45,9 +45,11 @@ impl SensorState {
     }
 }
 
-/// The udev rule that opens the sensors to the session user, for the interface to show.
+/// The udev rule that opens the motion sensors and the real Boomerang receiver
+/// to the session user, for the interface to show.
 pub const UDEV_RULE: &str =
-    r#"SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_ACCELEROMETER}=="1", TAG+="uaccess""#;
+    "SUBSYSTEM==\"input\", KERNEL==\"event*\", ENV{ID_INPUT_ACCELEROMETER}==\"1\", TAG+=\"uaccess\"\n\
+     SUBSYSTEM==\"hidraw\", KERNEL==\"hidraw*\", ATTRS{idVendor}==\"15a2\", ATTRS{idProduct}==\"0003\", TAG+=\"uaccess\"";
 
 /// Where the rule goes. The number is lower than that of `73-seat-late.rules`, which is what
 /// applies `uaccess`: a rule after it would tag the node too late.
@@ -68,7 +70,8 @@ pub fn unlock_sensors() -> Result<(), String> {
         use std::io::Write;
         let script = format!(
             "cat > {RULE_FILE} && udevadm control --reload-rules && \
-             udevadm trigger --subsystem-match=input --action=change"
+             udevadm trigger --subsystem-match=input --action=change && \
+             udevadm trigger --subsystem-match=hidraw --action=change"
         );
         let mut child = std::process::Command::new("pkexec")
             .args(["sh", "-c", &script])

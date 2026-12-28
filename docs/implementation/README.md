@@ -30,7 +30,7 @@ function signature is not here.
 | [17-tests.md](17-tests.md) | How to check what we say works, and the per-test ROM scan |
 | [18-the-z-wheel-carousel.md](18-the-z-wheel-carousel.md) | From the black screen to drawing in the Z-Wheel: the steps on the guest side, for any emulator |
 | [19-arm-jit-and-renderers.md](19-arm-jit-and-renderers.md) | Dynarmic, the ARM renderers' bottleneck and how to validate without changing BREW time |
-| [20-boomerang-and-wii-remote.md](20-boomerang-and-wii-remote.md) | The motion controller: the receiver's report read from the games' code, and the Wii Remote in its place |
+| [20-boomerang-and-wii-remote.md](20-boomerang-and-wii-remote.md) | The motion controller: the receiver's report read from the games' code, the real Boomerang receiver on hidraw, and the Wii Remote in its place |
 | [21-qt-migration.md](21-qt-migration.md) | Plan for replacing egui with Qt Quick through cxx-qt, and what the core library borrows from the window |
 | [22-screenshots.md](22-screenshots.md) | The game window's F9: which frame comes out, at what size, where it is saved, and the RetroAchievements yardstick |
 | [24-speed.md](24-speed.md) | Frame limit, frameskip, fast-forward, turbo and rewind: the game's pace against the wall clock |
