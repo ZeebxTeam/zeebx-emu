@@ -884,7 +884,7 @@ ApplicationWindow {
 
                                         required property int index
                                         required property string modelData
-                                        readonly property rect limits: cfg.partBounds(index)
+                                        readonly property rect limits: window.dependsOn([controls.deviceKind], cfg.partBounds(index))
                                         readonly property bool waiting: window.dependsOn([controlsTab.tick], cfg.capturing() === modelData)
                                         readonly property bool lit: window.dependsOn([controlsTab.tick], cfg.pressed(modelData))
 
@@ -911,7 +911,7 @@ ApplicationWindow {
                                     Rectangle {
                                         required property var modelData
                                         readonly property int part: cfg.parts().indexOf(modelData[0])
-                                        readonly property rect limits: part >= 0 ? cfg.partBounds(part) : Qt.rect(0, 0, 0, 0)
+                                        readonly property rect limits: part >= 0 ? window.dependsOn([controls.deviceKind], cfg.partBounds(part)) : Qt.rect(0, 0, 0, 0)
                                         readonly property real dotRadius: Math.min(limits.width * art.width, limits.height * art.height) / 2
 
                                         visible: part >= 0

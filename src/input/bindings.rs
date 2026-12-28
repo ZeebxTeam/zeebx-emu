@@ -881,9 +881,11 @@ impl Player {
         if self.device_kind == Device::Keyboard && self.device.is_some() {
             self.device_kind = Device::Controller;
         }
-        // The Dragon's SDL mapping gives it a clearer name than the system's generic one. A
-        // settings file saved with the old system name keeps working; the Boomerang's own
-        // selection is never touched here.
+        // The Dragon's SDL mapping gives it a clearer name than the system's generic one, but
+        // that mapping only exists on Linux. A settings file saved with the old system name
+        // keeps working there; on the other hosts the legacy name stays what the pad reports.
+        // The Boomerang's own selection is never touched here.
+        #[cfg(target_os = "linux")]
         if self.device.as_deref() == Some(DRAGON_LEGACY_DEVICE_NAME) {
             self.device = Some(DRAGON_DEVICE_NAME.to_string());
         }
@@ -1451,9 +1453,15 @@ mod tests {
             players: vec![Player::with_gamepad(DRAGON_LEGACY_DEVICE_NAME.into())],
         };
         controls.adopt();
+        #[cfg(target_os = "linux")]
         assert_eq!(
             controls.players[0].device.as_deref(),
             Some(DRAGON_DEVICE_NAME)
+        );
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(
+            controls.players[0].device.as_deref(),
+            Some(DRAGON_LEGACY_DEVICE_NAME)
         );
         // A real Boomerang selection is a different device and must stay where it was.
         let mut boomerang = Controls {
