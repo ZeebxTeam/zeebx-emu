@@ -2053,8 +2053,8 @@ impl Session {
         self.machine.set_tile_discard(discard);
     }
 
-    /// Reduces the 3D internal resolution in the **CPU** rasterizer, drawing on a smaller surface
-    /// and scaling up at presentation. See [`Rasterizer::set_downscale`].
+    /// Reduces the 3D internal resolution, drawing on a smaller surface and scaling up at
+    /// presentation, in both rasterizers. See [`Rasterizer::set_downscale`].
     pub fn set_downscale(&mut self, downscale: usize) {
         self.machine.set_downscale(downscale);
     }
