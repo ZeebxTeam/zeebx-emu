@@ -226,6 +226,10 @@ impl DesktopInput {
                     && let Some(index) = Pad::button_by_name(ours)
                 {
                     pad.press(index, true);
+                    // The Wii Remote's HOME is HOME, even with the host's Start held.
+                    if index == crate::input::HOME {
+                        pad.press(crate::input::HOST_START, false);
+                    }
                 }
             }
         }

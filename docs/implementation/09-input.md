@@ -54,6 +54,16 @@ In the three on the last row the library stores each button in a bit (`0x200` fo
 `0x100` for `Back`), and I found no read of the `Start` bit in any of them. No game in the survey
 gives the two different actions. Only in that direction: a hand-mapped `start` stays just `Start`.
 
+**BennuGD's `bgdi` is the exception, and only it.** It exposes the two UIDs as different joy
+buttons, and KOF's character select treats HOME as cancel: with both down it leaves for the
+title, while BennuGD on its own only sees Start and the screen stays. The mapping is not touched
+for that — the host's Start and Enter stay on HOME, which is how they reach the games in the
+table. The input layer marks a HOME that only they pressed (`input::HOST_START`, a bit past the
+last button), and the machine, when the module is `bgdi`, turns that press into `Start`. For every
+other game the mark is dropped and HOME arrives as before. Select, H and Backspace are HOME in
+`bgdi` too. The desktop mapping, the raw window and the Android frontend set the mark; the iOS
+and Vita frontends have their own mappings and do not.
+
 ### Axes
 
 `X`, `Y`, `Z` and `RZ`, in words 1, 2, 3 and 6 of `AEEHIDPositionInfo`. The range is **an unsigned

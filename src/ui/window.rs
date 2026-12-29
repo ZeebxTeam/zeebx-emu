@@ -73,6 +73,11 @@ impl Window {
                 }
             }
         }
+        // Enter alone is the host's Start: HOME for every game, Start for `bgdi`.
+        pad.press(
+            input::HOST_START,
+            held(Key::Enter) && !held(Key::Backspace) && !held(Key::H),
+        );
         pad
     }
 

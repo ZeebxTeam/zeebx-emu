@@ -712,14 +712,26 @@ impl Player {
         analog: impl Fn(&str) -> Option<f32>,
     ) -> Pad {
         let mut pad = Pad::default();
+        // Whether HOME came only from the host's Start or Enter. See [`input::HOST_START`].
+        let (mut home_by_start, mut home_by_other) = (false, false);
+        let host_start = [Source::button("Start"), Source::key("Enter")];
         for (button, sources) in &self.buttons {
             if !sources.iter().any(&active) {
                 continue;
             }
             if let Some(index) = Pad::button_by_name(button) {
                 pad.press(index, true);
+                if index == input::HOME {
+                    for source in sources.iter().filter(|source| active(source)) {
+                        match host_start.contains(source) {
+                            true => home_by_start = true,
+                            false => home_by_other = true,
+                        }
+                    }
+                }
             }
         }
+        pad.press(input::HOST_START, home_by_start && !home_by_other);
         // The D-pad mirror, when on, runs **before** the analog loop. It writes zero at rest —
         // that is how the stick returns to center when the direction is released —, and the one
         // with the last word has to be the real stick, when it is outside the dead zone, or the
@@ -989,6 +1001,25 @@ mod tests {
                 "button {button} was left without a key"
             );
         }
+    }
+
+    /// The host's Start and Enter stay on HOME, and alone they also leave the mark `bgdi` reads.
+    #[test]
+    fn host_start_alone_marks_home() {
+        let keyboard = Player::default();
+        let enter = keyboard.pad(|s| *s == Source::key("Enter"), |_| None);
+        assert!(enter.is_down(input::HOME) && enter.is_down(input::HOST_START));
+        let both = keyboard.pad(
+            |s| *s == Source::key("Enter") || *s == Source::key("Backspace"),
+            |_| None,
+        );
+        assert!(both.is_down(input::HOME) && !both.is_down(input::HOST_START));
+
+        let pad = Player::with_gamepad("Pad".into());
+        let start = pad.pad(|s| *s == Source::button("Start"), |_| None);
+        assert!(start.is_down(input::HOME) && start.is_down(input::HOST_START));
+        let select = pad.pad(|s| *s == Source::button("Select"), |_| None);
+        assert!(select.is_down(input::HOME) && !select.is_down(input::HOST_START));
     }
 
     #[test]

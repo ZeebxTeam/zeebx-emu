@@ -164,6 +164,13 @@ impl<C: CpuBackend> Machine<C> {
             // The **live** memory is in the core, not in the loader's map: this is where you read
             // what the game has written since the `reset`.
             if self.cpu.read_mem(region.base, &mut bytes).is_ok() {
+                // Zeebo bgdi's `_sbrk` fills this region gradually. Saving all 64 MB would be
+                // almost entirely zeros, so it is cut after the last non-zero byte; loading puts
+                // the zeros back. The `brk` pointer lives in the module image.
+                if region.name == "sbrk" {
+                    let end = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                    bytes.truncate(end);
+                }
                 sections.put(&region_section(region.name), bytes);
             }
         }
@@ -240,6 +247,27 @@ impl<C: CpuBackend> Machine<C> {
             // `free` returns them there by address. The region stays as it is, and the internal
             // allocator starts over empty further down.
             if region.name == "internal" && reader.section(&section).is_none() {
+                continue;
+            }
+            // `sbrk` is saved only up to its last non-zero byte, so the section is shorter than
+            // the region, and empty or absent when the game had not grown it yet. What the file
+            // leaves out was zero, and it is written as zero: leaving it alone would keep what the
+            // current session put there, past the end the restored `malloc` knows about.
+            if region.name == "sbrk" {
+                let bytes = reader.section(&section).unwrap_or_default();
+                let size = region.bytes.len();
+                if bytes.len() > size {
+                    return Err(Error::Section {
+                        name: section,
+                        reason: format!(
+                            "the state has {} bytes of this region and it only has {size}",
+                            bytes.len()
+                        ),
+                    });
+                }
+                let mut whole = vec![0u8; size];
+                whole[..bytes.len()].copy_from_slice(bytes);
+                regions.push((region.base, whole));
                 continue;
             }
             let bytes = reader.section(&section).ok_or_else(|| Error::Section {
@@ -3206,6 +3234,42 @@ mod tests {
         assert_eq!(after.heap.next(), loader::HEAP_BASE, "the new machine starts empty");
         after.restore_state(&file).expect("restored");
         assert_eq!(after.heap.next(), before.heap.next());
+    }
+
+    /// `sbrk` is saved cut after its last non-zero byte, and loading writes zeros over the rest:
+    /// what the current session grew past that point does not survive the load.
+    #[test]
+    fn loading_clears_the_sbrk_the_state_did_not_have() {
+        if loader::SBRK_SIZE == 0 {
+            return;
+        }
+        let bennu = || {
+            let module = loader::load_as(&modulo(), &[], loader::Runtime::Bennu).unwrap();
+            let mut machine = Machine::new(DefaultBackend::new().unwrap(), module, ".");
+            machine.cpu.reset(&machine.module.mem).unwrap();
+            machine
+        };
+        let mut before = bennu();
+        before.cpu.write_mem(loader::SBRK_BASE + 0x10, &[0xaa; 4]).unwrap();
+        let file = before.save_state();
+
+        let mut after = bennu();
+        after.cpu.write_mem(loader::SBRK_BASE + 0x10, &[0x55; 4]).unwrap();
+        after.cpu.write_mem(loader::SBRK_BASE + 0x10_0000, &[0x55; 4]).unwrap();
+        after.restore_state(&file).expect("restored");
+
+        let mut kept = [0u8; 4];
+        after.cpu.read_mem(loader::SBRK_BASE + 0x10, &mut kept).unwrap();
+        assert_eq!(kept, [0xaa; 4], "what the state had comes back");
+        let mut cleared = [0xffu8; 4];
+        after.cpu.read_mem(loader::SBRK_BASE + 0x10_0000, &mut cleared).unwrap();
+        assert_eq!(cleared, [0; 4], "what the session grew past it is gone");
+
+        // A state saved before the game grew the region at all clears it too.
+        let empty = bennu().save_state();
+        after.restore_state(&empty).expect("restored");
+        after.cpu.read_mem(loader::SBRK_BASE + 0x10, &mut kept).unwrap();
+        assert_eq!(kept, [0; 4]);
     }
 
     /// A state from **another module** is rejected, without writing anything.

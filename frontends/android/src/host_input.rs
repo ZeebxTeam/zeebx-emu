@@ -204,6 +204,14 @@ impl HostInput {
         };
         if let Some(index) = button {
             pad.press(index, is_pressed);
+            // Start alone is the host's Start: HOME for every game, Start for `bgdi`. See
+            // `input::HOST_START`.
+            if matches!(code, Keycode::ButtonStart | Keycode::ButtonSelect) {
+                pad.press(
+                    input::HOST_START,
+                    self.physical.contains("Start") && !self.physical.contains("Select"),
+                );
+            }
             if let Some(overlay) = overlay {
                 overlay.saw_controller();
             }

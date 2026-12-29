@@ -614,7 +614,8 @@ impl Session {
         );
         let image = ModImage::parse(bytes).map_err(|e| StartError::NotAModule(e.to_string()))?;
         let extensions = extensions_of(path);
-        let module = loader::load_with(&image, &extensions)
+        let runtime = loader::Runtime::of_module(path);
+        let module = loader::load_as(&image, &extensions, runtime)
             .map_err(|e| StartError::NotLoadable(e.to_string()))?;
 
         // The root of the game's file system is the directory the `.mod` is in: that is where
@@ -2238,6 +2239,7 @@ pub(crate) mod tests {
             helpers: 0,
             out_module: loader::OBJECT_BASE,
             extensions: Vec::new(),
+            runtime: loader::Runtime::Brew,
         };
         let mut cpu = SessionCpu::new().unwrap();
         crate::cpu::CpuBackend::reset(&mut cpu, &modulo.mem).unwrap();

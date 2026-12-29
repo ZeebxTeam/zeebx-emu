@@ -779,7 +779,8 @@ fn run(path: &str, options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 .join(" ")
         );
     }
-    let module = loader::load_with(&image, &extensions)?;
+    let runtime = loader::Runtime::of_module(std::path::Path::new(path));
+    let module = loader::load_as(&image, &extensions, runtime)?;
 
     println!("loaded:    {path}");
     println!("entry:     {:#010x}", module.entry);
@@ -1182,7 +1183,7 @@ fn bench_dynarmic(
     };
     let image = ModImage::parse(std::fs::read(path)?)?;
     let extensions = zeebx::session::extensions_of(path);
-    let module = loader::load_with(&image, &extensions)?;
+    let module = loader::load_as(&image, &extensions, loader::Runtime::of_module(path))?;
     let root = path
         .parent()
         .map(std::path::Path::to_path_buf)

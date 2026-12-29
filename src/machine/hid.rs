@@ -384,7 +384,12 @@ impl<C: CpuBackend> Machine<C> {
 
     /// The same, for a chosen port.
     pub fn set_port_pad(&mut self, port: usize, pad: Pad) {
-        let pad = pad.with_home_on_both();
+        // Only `bgdi` tells the host's Start from HOME; see [`input::HOST_START`].
+        let pad = match self.module.runtime {
+            crate::loader::Runtime::Bennu => pad.for_bennu(),
+            crate::loader::Runtime::Brew => pad,
+        };
+        let pad = pad.without_host_start().with_home_on_both();
         if port >= input::PORTS || pad == self.pads[port] {
             return;
         }
