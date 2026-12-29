@@ -356,7 +356,7 @@ impl Session {
         context: Option<std::sync::Arc<glow::Context>>,
         z_wheel: crate::config::ZWheel,
     ) -> Result<Self, StartError> {
-        Self::start_inner(path, Some(ports), serial, gpu, context, z_wheel, &[])
+        Self::start_inner(path, Some(ports), serial, gpu, context, z_wheel, &[], true)
     }
 
     /// Like [`Session::start_with`], but installs the modules before the guest boots.
@@ -372,7 +372,53 @@ impl Session {
         z_wheel: crate::config::ZWheel,
         installed: &[(u32, String)],
     ) -> Result<Self, StartError> {
-        Self::start_inner(path, Some(ports), serial, gpu, context, z_wheel, installed)
+        Self::start_inner(
+            path,
+            Some(ports),
+            serial,
+            gpu,
+            context,
+            z_wheel,
+            installed,
+            true,
+        )
+    }
+
+    /// Like [`Session::start_with`], but with the pacing patches off.
+    ///
+    /// The ROM scan measures the intact module (see [`crate::scan`] and [`crate::patch`]): a
+    /// performance number taken on a patched binary would not describe the game as shipped.
+    pub(crate) fn start_with_unpatched(
+        path: &Path,
+        ports: [Option<crate::input::bindings::Device>; crate::input::PORTS],
+        serial: Option<&Path>,
+        gpu: bool,
+        context: Option<std::sync::Arc<glow::Context>>,
+        z_wheel: crate::config::ZWheel,
+    ) -> Result<Self, StartError> {
+        Self::start_inner(path, Some(ports), serial, gpu, context, z_wheel, &[], false)
+    }
+
+    /// Like [`Session::start_with_installed`], but with the pacing patches off.
+    pub(crate) fn start_with_installed_unpatched(
+        path: &Path,
+        ports: [Option<crate::input::bindings::Device>; crate::input::PORTS],
+        serial: Option<&Path>,
+        gpu: bool,
+        context: Option<std::sync::Arc<glow::Context>>,
+        z_wheel: crate::config::ZWheel,
+        installed: &[(u32, String)],
+    ) -> Result<Self, StartError> {
+        Self::start_inner(
+            path,
+            Some(ports),
+            serial,
+            gpu,
+            context,
+            z_wheel,
+            installed,
+            false,
+        )
     }
 
     /// Like [`Session::start_with`], but receives the persistent root explicitly.
@@ -398,6 +444,7 @@ impl Session {
             z_wheel,
             storage,
             &[],
+            true,
         )
     }
 
@@ -425,6 +472,7 @@ impl Session {
             z_wheel,
             storage,
             installed,
+            true,
         )
     }
 
@@ -442,7 +490,17 @@ impl Session {
         z_wheel: crate::config::ZWheel,
         storage: &StoragePaths,
     ) -> Result<Self, StartError> {
-        Self::start_inner_with_storage(path, Some(ports), None, false, None, z_wheel, storage, &[])
+        Self::start_inner_with_storage(
+            path,
+            Some(ports),
+            None,
+            false,
+            None,
+            z_wheel,
+            storage,
+            &[],
+            true,
+        )
     }
 
     /// Software variant of [`Session::start_software_with_storage`] with the known library.
@@ -484,6 +542,7 @@ impl Session {
             storage,
             installed,
             midi_policy,
+            true,
         )
     }
 
@@ -510,6 +569,7 @@ impl Session {
             storage,
             installed,
             midi_policy,
+            true,
         )
     }
 
@@ -527,6 +587,7 @@ impl Session {
         context: Option<std::sync::Arc<glow::Context>>,
         z_wheel: crate::config::ZWheel,
         installed: &[(u32, String)],
+        patches: bool,
     ) -> Result<Self, StartError> {
         let storage = StoragePaths::from_root(crate::config::config_dir());
         // Up to 0.4.0 the desktop wrote the save inside the extraction, in the cache. Copying it to
@@ -549,7 +610,17 @@ impl Session {
                 ),
             }
         }
-        Self::start_inner_with_storage(path, ports, serial, gpu, context, z_wheel, &storage, installed)
+        Self::start_inner_with_storage(
+            path,
+            ports,
+            serial,
+            gpu,
+            context,
+            z_wheel,
+            &storage,
+            installed,
+            patches,
+        )
     }
 
     fn start_inner_with_storage(
@@ -561,6 +632,7 @@ impl Session {
         z_wheel: crate::config::ZWheel,
         storage: &StoragePaths,
         installed: &[(u32, String)],
+        patches: bool,
     ) -> Result<Self, StartError> {
         Self::start_inner_with_storage_policy(
             path,
@@ -572,6 +644,7 @@ impl Session {
             storage,
             installed,
             crate::audio::MidiBackend::Auto,
+            patches,
         )
     }
 
@@ -585,6 +658,7 @@ impl Session {
         storage: &StoragePaths,
         installed: &[(u32, String)],
         midi_policy: crate::audio::MidiBackend,
+        patches: bool,
     ) -> Result<Self, StartError> {
         // Path chosen in the frontend, before extracting: it is what identifies the content.
         let content = path;
@@ -612,6 +686,9 @@ impl Session {
             "{} bytes read; parsing the module",
             bytes.len()
         );
+        // Pacing patches go in on the bytes read, before parsing: the player's file does not
+        // change, and what does not match is not patched. See [`crate::patch`].
+        let bytes = crate::patch::apply_for(library::applet_clsid(path), bytes, patches);
         let image = ModImage::parse(bytes).map_err(|e| StartError::NotAModule(e.to_string()))?;
         let extensions = extensions_of(path);
         let module = loader::load_with(&image, &extensions)
@@ -2900,6 +2977,7 @@ fn both_rasterizers_draw_the_same_frame() {
             None,
             Default::default(),
             &[],
+            true,
         );
         assert!(matches!(err, Err(StartError::Unreadable(_))));
     }
@@ -2911,8 +2989,16 @@ fn both_rasterizers_draw_the_same_frame() {
         // readable reason, because that is what the interface shows.
         let path = std::env::temp_dir().join("zeebx-teste-lixo.mod");
         std::fs::write(&path, b"isto nao e um modulo").unwrap();
-        let Err(err) = Session::start_inner(&path, None, None, false, None, Default::default(), &[])
-        else {
+        let Err(err) = Session::start_inner(
+            &path,
+            None,
+            None,
+            false,
+            None,
+            Default::default(),
+            &[],
+            true,
+        ) else {
             panic!("a garbage file could not turn into a session");
         };
         assert!(!err.to_string().is_empty());
