@@ -17,6 +17,7 @@ use crate::cpu::dynarmic::DynarmicCpu as SessionCpu;
 #[cfg(any(target_arch = "wasm32", target_os = "ios", target_os = "vita"))]
 use crate::cpu::interpreter::Interpreter as SessionCpu;
 use crate::input::Pad;
+use crate::input::bindings::Controls;
 use crate::library;
 use crate::loader;
 use crate::loader::archive;
@@ -25,6 +26,29 @@ use crate::machine::{AppletResult, Machine, Outcome};
 use crate::storage::StoragePaths;
 use crate::speed::{SkipCounter, Skip, Pace};
 use crate::video::display::{Framebuffer, Rect};
+
+/// Reads the per-port controls from `path` (`<save-dir>/zeebx/input.json` in the Libretro core).
+///
+/// It uses the desktop's [`Controls`] schema: `{"players": [...]}` with each player's
+/// `calibracao_movimento` and `ganho_movimento`. A missing or unreadable file returns the default
+/// mapping, which is identity calibration and 100% gain.
+pub fn read_controls_file(path: &Path) -> Controls {
+    let mut controls: Controls = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    controls.adopt();
+    controls
+}
+
+/// Writes `controls` to `path` in the desktop's [`Controls`] schema, creating the directory.
+pub fn write_controls_file(path: &Path, controls: &Controls) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(controls).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
 
 /// Largest slice of real time the frontends may ask for in one pass.
 ///
@@ -1606,6 +1630,12 @@ impl Session {
     /// [`crate::machine::Machine::set_port_motion`].
     pub fn set_port_motion(&mut self, port: usize, acceleration: [f32; 3]) {
         self.machine.set_port_motion(port, acceleration);
+    }
+
+    /// The acceleration currently stored for a port. See
+    /// [`crate::machine::Machine::port_motion`].
+    pub fn port_motion(&self, port: usize) -> [f32; 3] {
+        self.machine.port_motion(port)
     }
 
     /// A keyboard key, pressed or released.

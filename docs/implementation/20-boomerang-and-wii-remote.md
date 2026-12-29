@@ -91,8 +91,26 @@ inverse rotation when building the packet, so the game arrives at the accelerati
 
 CNK says to hold the Boomerang lying flat, with both hands and the face toward the player, turning
 it like a steering wheel. **The Boomerang's length is its X; the Wii Remote's is its Y.** The Wii
-Remote held sideways (d-pad on the left) enters the Boomerang's frame of reference as `[y, x, z]`.
-The direction of X was set by hand: with the opposite sign, turning right sent the kart left.
+Remote held sideways (d-pad on the left) enters the Boomerang's frame of reference as
+`[kernel_y, -kernel_x, kernel_z]`: its kernel `Y` is the long axis, `X` the width and `Z` the face
+normal. The sign of X is the measured one, from a real Wii Remote in the horizontal NES-pad hold
+(D-pad left, strap right); its steering direction in a game is still unverified. The helper lives in
+`src/ui/host_input.rs` (`MotionFrame`, `to_boomerang`).
+
+Every measured mapping is a rotation, not a mirror: the determinant is `+1`, and swapping two axes
+without negating one would mirror left/right. Sony DS3/DS4/DualSense report the face normal on `Y`
+and the in-plane width on `Z`; they enter the Boomerang frame as `[x, -z, y]`. Nintendo pads report
+the Pro Controller's length on `Y`, with the X sign opposite to the Wii Remote's (`[-y, x, z]`).
+Unmeasured families pass through until someone measures them.
+
+| Source | Measured 1 g | Bias | Kernel axes to Boomerang |
+|---|---|---|---|
+| DualShock 4 | `8192` | small | `[x, -z, y]` |
+| DualShock 3 (USB) | `112.3` (kernel resolution `113`, fuzz 4) | `(-12.3, +2.9, +3.2)` | `[x, -z, y]` |
+| Wii Remote | `95.7` (nominal 100) | `(-34.9, -33.6, -25.9)` | `[kernel_y, -kernel_x, kernel_z]` |
+| Real Boomerang | `45.3` | centered by the driver | identity |
+
+
 
 ## 5. The Wii Remote
 
@@ -109,19 +127,19 @@ Boomerang, with the buttons added through the typical mapping.
 
 ### Calibration in the settings
 
-"Calibrate" gathers half a second of still readings and stores the offset and the scale in
-thousandths of g (`MotionCalibration`), so that rest face up becomes `[0, 0, 1]`. It **refuses** a
-reading that is not face up and does not correct an offset larger than 0.25 g — and a stored one
-outside that is ignored. Calibrated sideways, the offset was 1 g: CNK saw doubled gravity (Z = 249)
-and never left the calibration screen. The games still run their own calibration on top of this
-one.
+"Calibrate" gathers half a second of still readings and stores the **bias** in thousandths of g
+(`MotionCalibration`), so that rest face up becomes `[0, 0, 1]`. The driver's resolution already
+delivers the sensor in g, so the calibration treats the magnitude as 1 g and only corrects the
+offset. It **refuses** a reading that is not face up (Z < 0.5 g) or upside down (Z > 1.5 g), and
+accepts a per-axis bias up to 600 mg: real sensors carry more than 250 mg, and a calibration taken
+on its side would still be refused. The games still run their own calibration on top of this one.
 
 The receiver's measured scale is **45.3 raw counts per g** (median gravity magnitude of the marked
 capture), not the games' 60 packet units per g. With the old 60 the default reading was 0.77 g:
 steering right reached only about four fifths of the travel, and CNK's calibration had little
 margin. `parse_report` now converts with 45.3 and the packet still emits the games' 60 units/g, so
 an uncalibrated receiver rests at 1 g. A saved calibration from before the fix carries
-`units_per_g_mg = 0` and is fed the legacy 60-unit scale when applied.
+`units_per_g_mg = 0`; on load it is discarded and the settings ask for recalibration.
 
 The real receiver's reader also runs a low-pass (`ALPHA 0.35`, about 50 ms at 125 Hz) and an output
 hysteresis (`0.02 g`, about one raw count) so report jitter does not look like motion while the
@@ -158,8 +176,7 @@ controllers. The controllers are held in the normal grip, which is already the s
 `hid-nintendo` puts the Pro Controller's length on Y, like the Wii Remote: with the axes passed
 straight through, the controller standing up, facing the player, rotated the preview ninety degrees
 to the right. Nintendo controllers (VID `057e`) swap X and Y, with the direction of X opposite to
-the Wii Remote's (`[-y, x, z]`): with Y passed as it came, turning left sent the kart right. The
-others pass straight through until someone measures.
+the Wii Remote's (`[-y, x, z]`): with Y passed as it came, turning left sent the kart right. The other families pass straight through until someone measures them.
 
 **The sensor node usually comes without permission.** udev gives the session user access
 (`uaccess`) to what it marks as a joystick, and the sensor is marked as an accelerometer: here the
@@ -202,7 +219,8 @@ mapping the first time the emulator opens. The fixed table remained for the Wii 
 - `zeebx wiimote [--seconds=N]` shows the controller live.
 - `zeebx boomerang [--seconds=N]` shows the real Boomerang receiver live.
 - `zeebx controls` lists each controller's sensor, with the acceleration or the permission
-  warning.
+  warning, plus one motion diagnostic line per port: frame mapping, driver/raw/mapped g, bias,
+  scale, gain and sensor state.
 - `zeebx session <zip> --boomerang` puts a Boomerang on port 1; `--motion=ms:x:y:z,...` gives the
   acceleration from each instant on, in g; `--wiimote` uses the connected Wii Remote;
   `--real-boomerang` uses the real receiver.
@@ -224,10 +242,10 @@ the generic HID hat and 12 buttons. The real Boomerang's X/Y/Z are already in th
 Boomerang frame of reference (X = length, Z = face normal), so they pass straight through; the
 buttons map to `Boomerang1`, `Boomerang2`, `BoomerangHome` and the D-pad. In the controls screen
 the receiver appears as `Real Boomerang 1`. The 2D steering view turns clockwise on a right turn
-(the old sign was inverted), and beside it the same texture is projected in 3D with a real
-perspective by the Rust image provider (`real_boomerang::preview`): the steering angle turns the
-card in the screen plane and the out-of-plane component tilts it around the horizontal axis, with
-bilinear texture sampling. On a port whose console device is `Boomerang`, the
+(the old sign was inverted), and beside it `Boomerang3D.qml` draws a 3D solid extruded from the
+same silhouette with the texture on its top face. The gravity vector orients it, so lying face up
+on the table it appears flat, and when held like a wheel it rises and tilts with the real motion.
+On a port whose console device is `Boomerang`, the
 `Real Boomerang mode` checkbox selects the first receiver (preferring a readable one) and
 unchecking it returns the port to keyboard only; choosing `Real Boomerang 1` in the controller list
 does the same.

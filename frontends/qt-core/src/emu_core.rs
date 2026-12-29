@@ -180,6 +180,9 @@ pub struct Core {
     /// The controller art, with each button's silhouette. Empty if the art fails to open: the
     /// controls screen still works through the list.
     pub art: Option<PadArt>,
+    /// The Dragon art, same map as the Z-Pad and a different body. Shown when the port says the
+    /// console sees a Dragon (`Device::Controller`).
+    pub dragon_art: Option<PadArt>,
     running_game: Option<RunningGame>,
     /// Where the open session was opened from: it is what [`Core::restart`] opens again.
     open_path: Option<PathBuf>,
@@ -273,6 +276,9 @@ impl Core {
             host_input: DesktopInput::start(),
             art: PadArt::builtin()
                 .inspect_err(|error| eprintln!("controller art: {error:?}"))
+                .ok(),
+            dragon_art: PadArt::builtin_dragon()
+                .inspect_err(|error| eprintln!("controller Dragon art: {error:?}"))
                 .ok(),
             running_game: None,
             open_path: None,
@@ -813,22 +819,36 @@ impl Core {
         list.into_iter().next().unwrap_or_default()
     }
 
-    /// The controller art for QML: `controle/base`, or `controle/parte/<index>/<rrggbbaa>` — a
-    /// button's silhouette already in the requested color. The silhouette only stores the opacity;
-    /// the color is the one the screen picks on the spot (lit, under the cursor, waiting for the
-    /// capture), as in egui.
+    /// The controller art for QML: `controle/base/<kind>`, or
+    /// `controle/parte/<index>/<rrggbbaa>/<kind>` — a button's silhouette already in the requested
+    /// color. `kind` is the `Device` index from the settings window: 0 is Z-Pad, anything else
+    /// (Dragon; keyboard keeps the default controller drawing) is the Dragon. The silhouette only
+    /// stores the opacity; the color is the one the screen picks on the spot (lit, under the
+    /// cursor, waiting for the capture), as in egui.
+    pub fn controller_art(&self, kind: i32) -> Option<&PadArt> {
+        match kind {
+            0 => self.art.as_ref(),
+            _ => self.dragon_art.as_ref(),
+        }
+    }
+
     pub fn controller_image(&self, address: &str) -> Option<Image> {
-        let art = self.art.as_ref()?;
         let mut parts = address.split('/').skip(1);
         match parts.next()? {
-            "base" => Some(Image {
-                width: art.width,
-                height: art.height,
-                rgba: art.base.clone(),
-            }),
+            "base" => {
+                let kind = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+                let art = self.controller_art(kind)?;
+                Some(Image {
+                    width: art.width,
+                    height: art.height,
+                    rgba: art.base.clone(),
+                })
+            }
             "parte" => {
-                let part = art.parts().get(parts.next()?.parse::<usize>().ok()?)?;
+                let index = parts.next()?.parse::<usize>().ok()?;
                 let color = u32::from_str_radix(parts.next()?, 16).ok()?.to_be_bytes();
+                let kind = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+                let part = self.controller_art(kind)?.parts().get(index)?;
                 let mut rgba = Vec::with_capacity(part.alpha.len() * 4);
                 for alpha in &part.alpha {
                     let alpha = (u32::from(*alpha) * u32::from(color[3]) / 255) as u8;

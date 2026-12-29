@@ -433,6 +433,20 @@ pub mod qobject {
         #[cxx_name = "calibrationRejected"]
         fn calibration_rejected(self: &SettingsModel) -> bool;
 
+        /// Whether an older saved motion calibration was discarded and must be redone.
+        #[qinvokable]
+        #[cxx_name = "needsRecalibration"]
+        fn needs_recalibration(self: &SettingsModel) -> bool;
+
+        /// The port's motion gain in percent.
+        #[qinvokable]
+        #[cxx_name = "motionGainPercent"]
+        fn motion_gain_percent(self: &SettingsModel) -> i32;
+
+        #[qinvokable]
+        #[cxx_name = "setMotionGainPercent"]
+        fn set_motion_gain_percent(self: Pin<&mut SettingsModel>, percent: i32);
+
         #[qinvokable]
         fn calibrate(self: Pin<&mut SettingsModel>);
 
@@ -551,8 +565,10 @@ pub struct SettingsModelRust {
     key_events: HashSet<String>,
     /// The key name each Qt key code produced when pressed, for releasing it with empty text.
     key_names: HashMap<i32, String>,
-    /// The calibration in progress: the port and the still readings gathered so far.
-    calibrating: Option<(usize, Vec<[f32; 3]>)>,
+    /// The calibration in progress: the port, the still readings gathered so far, and when it
+    /// started. The timestamp is what keeps the button from waiting forever on a sensor that has
+    /// no readings.
+    calibrating: Option<(usize, Vec<[f32; 3]>, std::time::Instant)>,
     /// The key of the game whose settings this window edits; empty, the global ones. See
     /// [`qobject::SettingsModel::with`].
     game: String,
@@ -790,6 +806,10 @@ fn is_key_name(source: &Source, name: &str) -> bool {
 
 /// How many still readings the motion calibration gathers: half a second at 100 per second.
 const CALIBRATION_SAMPLES: usize = 50;
+/// How long the Calibrate button waits for still readings before giving up and reporting
+/// rejection. A sensor that has not moved, or is not there, should not leave the button
+/// forever in "calibrating".
+const CALIBRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The devices the port can be, in the order of QML's indices.
 const DEVICES: [Device; 4] = [
@@ -1548,14 +1568,13 @@ impl qobject::SettingsModel {
 
     pub fn device_kind(&self) -> i32 {
         let port = self.port();
-        self.with(|emu_core| {
-            let device_kind = emu_core
-                .settings
-                .controls
-                .player(port)
-                .map(|j| j.device_kind);
-            device_kind.map_or(1, |device_kind| index(&DEVICES, &device_kind))
-        })
+        self.with(|emu_core| Self::device_kind_index(emu_core, port))
+    }
+
+    /// `Device` index as the settings window sees it: 0 Z-Pad, 1 Dragon, 2 Boomerang, 3 keyboard.
+    fn device_kind_index(emu_core: &emu_core::Core, port: usize) -> i32 {
+        let device_kind = emu_core.settings.controls.player(port).map(|j| j.device_kind);
+        device_kind.map_or(1, |device_kind| index(&DEVICES, &device_kind))
     }
 
     pub fn set_device(mut self: Pin<&mut Self>, device_kind: i32) {
@@ -2245,25 +2264,32 @@ impl qobject::SettingsModel {
                     None => {}
                 }
             }
-            // The calibration in progress gathers still readings and settles on the average.
-            let raw = emu_core
-                .host_input
-                .raw_port_motion(&emu_core.settings.controls, port);
-            if let (Some((from, samples)), Some(raw)) = (&mut calibrating, raw)
+            // The calibration in progress gathers still readings and settles on the median:
+            // a single jerked sample would drag the mean, and a sensor that has not moved
+            // keeps the last reading instead of drifting.
+            let raw = emu_core.host_input.raw_port_motion(&emu_core.settings.controls, port);
+            if let Some((_, _, since)) = &mut calibrating
+                && since.elapsed() >= CALIBRATION_TIMEOUT
+            {
+                calibrating = None;
+                rejected = Some(true);
+                changed = true;
+            } else if let (Some((from, samples, _)), Some(raw)) = (&mut calibrating, raw)
                 && *from == port
             {
                 samples.push(raw);
                 if samples.len() >= CALIBRATION_SAMPLES {
-                    let n = samples.len() as f32;
-                    let media: [f32; 3] =
-                        std::array::from_fn(|i| samples.iter().map(|a| a[i]).sum::<f32>() / n);
+                    let media: [f32; 3] = std::array::from_fn(|i| {
+                        let mut values: Vec<f32> =
+                            samples.iter().map(|sample| sample[i]).collect();
+                        values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                        values[values.len() / 2]
+                    });
                     match MotionCalibration::from_rest(media) {
                         Some(calibration) => {
-                            emu_core
-                                .settings
-                                .controls
-                                .player_mut(port)
-                                .motion_calibration = calibration;
+                            let player = emu_core.settings.controls.player_mut(port);
+                            player.motion_calibration = calibration;
+                            player.needs_recalibration = false;
                             rejected = Some(false);
                             changed = true;
                         }
@@ -2408,19 +2434,21 @@ impl qobject::SettingsModel {
     }
 
     pub fn art_aspect_ratio(&self) -> f64 {
+        let port = self.port();
         self.with(|emu_core| {
+            let kind = Self::device_kind_index(emu_core, port);
             emu_core
-                .art
-                .as_ref()
+                .controller_art(kind)
                 .map_or(0.0, |art| art.width as f64 / art.height as f64)
         })
     }
 
     pub fn parts(&self) -> QStringList {
+        let port = self.port();
         let names = self.with(|emu_core| {
+            let kind = Self::device_kind_index(emu_core, port);
             let parts = emu_core
-                .art
-                .as_ref()
+                .controller_art(kind)
                 .map(|art| art.parts())
                 .unwrap_or_default();
             parts.iter().map(|part| part.button.clone()).collect()
@@ -2429,8 +2457,10 @@ impl qobject::SettingsModel {
     }
 
     pub fn part_bounds(&self, index: i32) -> QRectF {
+        let port = self.port();
         self.with(|emu_core| {
-            let Some(art) = &emu_core.art else {
+            let kind = Self::device_kind_index(emu_core, port);
+            let Some(art) = emu_core.controller_art(kind) else {
                 return QRectF::default();
             };
             let Some(part) = usize::try_from(index).ok().and_then(|i| art.parts().get(i)) else {
@@ -2442,10 +2472,11 @@ impl qobject::SettingsModel {
     }
 
     pub fn button_at(&self, u: f64, v: f64) -> QString {
+        let port = self.port();
         self.with(|emu_core| {
+            let kind = Self::device_kind_index(emu_core, port);
             let button = emu_core
-                .art
-                .as_ref()
+                .controller_art(kind)
                 .and_then(|art| art.hit(u as f32, v as f32));
             QString::from(button.unwrap_or_default())
         })
@@ -2556,24 +2587,55 @@ impl qobject::SettingsModel {
         self.rust().calibrating.is_some()
     }
 
+    pub fn motion_gain_percent(&self) -> i32 {
+        self.with(|emu_core| {
+            let port = self.port();
+            emu_core
+                .settings
+                .controls
+                .player(port)
+                .map_or(100, |player| player.motion_gain_percent as i32)
+        })
+    }
+
+    pub fn set_motion_gain_percent(self: Pin<&mut Self>, percent: i32) {
+        self.with(|emu_core| {
+            let port = self.port();
+            let player = emu_core.settings.controls.player_mut(port);
+            player.motion_gain_percent = percent.clamp(25, 200) as u16;
+            emu_core.save_settings();
+            emu_core.ports_changed();
+        });
+    }
+
     pub fn calibration_rejected(&self) -> bool {
         self.rust().calibration_rejected
     }
 
+    pub fn needs_recalibration(&self) -> bool {
+        let port = self.port();
+        self.with(|emu_core| {
+            emu_core
+                .settings
+                .controls
+                .player(port)
+                .is_some_and(|player| player.needs_recalibration)
+        })
+    }
+
     pub fn calibrate(mut self: Pin<&mut Self>) {
         let port = self.port();
-        self.as_mut().rust_mut().calibrating = Some((port, Vec::new()));
+        self.as_mut().rust_mut().calibrating =
+            Some((port, Vec::new(), std::time::Instant::now()));
     }
 
     pub fn reset_calibration(mut self: Pin<&mut Self>) {
         let port = self.port();
         self.as_mut().rust_mut().calibrating = None;
         self.with(|emu_core| {
-            emu_core
-                .settings
-                .controls
-                .player_mut(port)
-                .motion_calibration = Default::default();
+            let player = emu_core.settings.controls.player_mut(port);
+            player.motion_calibration = Default::default();
+            player.needs_recalibration = false;
         });
         self.as_mut().controls_changed();
     }

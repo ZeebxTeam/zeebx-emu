@@ -234,10 +234,12 @@ Missing:
 **Measured:** the core and standalone tests pass, with and without `ui-qt` (the only failure,
 `video::gpu::tests::save_state_recreates_textures_and_the_second_unit`, fails the same way on a
 clean HEAD and is not from this change); in the Qt window, Crash Nitro Kart on the GPU, Pac-Mania in
-software and the Z-Wheel on the GPU run. **Not checked:** the Boomerang through the Qt window — a
-Wii Remote or a controller with a sensor on the Boomerang port, in Crash Nitro Kart. **Checked by
-hand**, in both windows: the Z-Wheel launching a game, the game going back to it through the menu,
-and the game opened from the library closing the window on exit.
+software and the Z-Wheel on the GPU run. **Checked by hand** through the Qt window: the Boomerang
+port with DualShock 3, DualShock 4 and Switch Pro Controller (Rolimã and the experimental Game Boy
+emulator with Kirby Tilt 'n' Tumble). **Not checked** through the Qt window: the Wii Remote
+(Bluetooth pairing was not available on this host) and Crash Nitro Kart. **Checked by hand**, in
+both windows: the Z-Wheel launching a game, the game going back to it through the menu, and the
+game opened from the library closing the window on exit.
 
 ### 2 — Qt structure next to egui
 

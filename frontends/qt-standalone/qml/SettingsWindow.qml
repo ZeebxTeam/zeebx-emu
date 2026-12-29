@@ -742,28 +742,43 @@ ApplicationWindow {
                                 text: window.tr("controls.boomerang.real_mode_missing")
                             }
                             RowLayout {
+                                Layout.fillWidth: true
+                                visible: window.dependsOn([controlsTab.tick], controls.isOn && controls.deviceKind === 2)
+
+                                Slider {
+                                    Layout.preferredWidth: 220
+                                    from: 25
+                                    to: 200
+                                    stepSize: 25
+                                    value: window.dependsOn([controlsTab.tick], cfg.motionGainPercent())
+                                    onMoved: cfg.setMotionGainPercent(Math.round(value))
+                                }
+                                Label {
+                                    text: window.tr("controls.boomerang.gain").replace("{n}", Math.round(window.dependsOn([controlsTab.tick], cfg.motionGainPercent())))
+                                }
+                            }
+                            RowLayout {
                                 Layout.alignment: Qt.AlignHCenter
                                 spacing: 12
 
                                 // The 2D steering view (face-on): its rotation follows the wheel.
                                 Item {
-                                    Layout.preferredWidth: 220
-                                    Layout.preferredHeight: 198
+                                    Layout.preferredWidth: 180
+                                    Layout.preferredHeight: 162
 
                                     Image {
                                         anchors.centerIn: parent
-                                        width: 220
+                                        width: 180
                                         fillMode: Image.PreserveAspectFit
                                         source: "qrc:/zeebx/boomerang.png"
                                         rotation: window.dependsOn([controlsTab.tick], cfg.rotation())
                                         smooth: true
                                     }
                                 }
-                                // The same texture in a 3D projection: pitch and roll show the
-                                // accelerometer axes that the 2D steering angle leaves out.
+                                // The 3D solid: face up it lies flat on the table.
                                 Boomerang3D {
-                                    Layout.preferredWidth: 280
-                                    Layout.preferredHeight: 260
+                                    Layout.preferredWidth: 260
+                                    Layout.preferredHeight: 234
                                     ax: window.dependsOn([controlsTab.tick], cfg.motionX())
                                     ay: window.dependsOn([controlsTab.tick], cfg.motionY())
                                     az: window.dependsOn([controlsTab.tick], cfg.motionZ())
@@ -834,6 +849,14 @@ ApplicationWindow {
                             }
                             Label {
                                 Layout.alignment: Qt.AlignHCenter
+                                visible: window.dependsOn([cfg.version], cfg.needsRecalibration())
+                                color: Theme.warning
+                                wrapMode: Text.Wrap
+                                horizontalAlignment: Text.AlignHCenter
+                                text: window.tr("controls.boomerang.recalibrate_needed")
+                            }
+                            Label {
+                                Layout.alignment: Qt.AlignHCenter
                                 visible: window.dependsOn([controlsTab.tick], cfg.calibrationRejected() && !cfg.calibrating())
                                 color: Theme.warning
                                 text: window.tr("controls.boomerang.calibrate_refused")
@@ -853,9 +876,10 @@ ApplicationWindow {
                             id: drawing
 
                             readonly property real ratio: cfg.artAspectRatio()
-                            // At most 500 wide and 210 high, as in egui: the window also needs room
-                            // for the list of buttons.
-                            readonly property real boxWidth: Math.min(Math.min(parent.width, 500), 210 * ratio)
+                            // At most 500 wide and 230 high: the shared 1425×1117 stage is taller
+                            // than the old Z-Pad sheet, so 210 would shrink both drawings; the
+                            // settings tab scrolls when the window needs the room for the buttons.
+                            readonly property real boxWidth: Math.min(Math.min(parent.width, 500), 230 * ratio)
                             property string underPointer: ""
 
                             Layout.fillWidth: true
@@ -871,7 +895,7 @@ ApplicationWindow {
 
                                 Image {
                                     anchors.fill: parent
-                                    source: "image://zeebx/controle/base"
+                                    source: "image://zeebx/controle/base/" + controls.deviceKind
                                     smooth: true
                                 }
 
@@ -883,7 +907,7 @@ ApplicationWindow {
 
                                         required property int index
                                         required property string modelData
-                                        readonly property rect limits: cfg.partBounds(index)
+                                        readonly property rect limits: window.dependsOn([controls.deviceKind], cfg.partBounds(index))
                                         readonly property bool waiting: window.dependsOn([controlsTab.tick], cfg.capturing() === modelData)
                                         readonly property bool lit: window.dependsOn([controlsTab.tick], cfg.pressed(modelData))
 
@@ -897,6 +921,7 @@ ApplicationWindow {
                                         // the capture orange, pulsing on the interface's clock.
                                         source: "image://zeebx/controle/parte/" + index + "/"
                                                 + (waiting ? "ffa028ff" : lit ? "2fd68ab4" : "6c9cff50")
+                                                + "/" + controls.deviceKind
                                         opacity: waiting ? (100 + 110 * (0.5 + 0.5 * Math.sin(controlsTab.tick * 0.2))) / 255 : 1
                                     }
                                 }
@@ -909,7 +934,7 @@ ApplicationWindow {
                                     Rectangle {
                                         required property var modelData
                                         readonly property int part: cfg.parts().indexOf(modelData[0])
-                                        readonly property rect limits: part >= 0 ? cfg.partBounds(part) : Qt.rect(0, 0, 0, 0)
+                                        readonly property rect limits: part >= 0 ? window.dependsOn([controls.deviceKind], cfg.partBounds(part)) : Qt.rect(0, 0, 0, 0)
                                         readonly property real dotRadius: Math.min(limits.width * art.width, limits.height * art.height) / 2
 
                                         visible: part >= 0

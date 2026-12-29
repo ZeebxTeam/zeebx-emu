@@ -147,11 +147,13 @@ impl Wiimotes {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+    use crate::input::motion_filter::{abs_value, MotionFilter};
     use std::collections::HashSet;
     use std::io::Read;
     use std::path::{Path, PathBuf};
 
     const EV_KEY: u16 = 1;
+    const EV_SYN: u16 = 0;
     const EV_ABS: u16 = 3;
     const ABS_RX: u16 = 3;
     const ABS_RY: u16 = 4;
@@ -250,6 +252,25 @@ mod linux {
         }
         let mut raw = [0u8; EVENT_SIZE];
         let mut acceleration = [0f32; 3];
+        let mut filter = MotionFilter::new();
+        // The accelerometer may sit still for a long time, so the current value comes from
+        // `EVIOCGABS` before the first report.
+        if part == Part::Accelerometer {
+            for (axis, code) in [(0, ABS_RX), (1, ABS_RY), (2, ABS_RZ)] {
+                if let Some(value) = abs_value(&file, code) {
+                    acceleration[axis] = value / UNITS_PER_G;
+                }
+            }
+            if let Ok(mut list) = states.lock()
+                && let Some((_, state)) = list
+                    .iter_mut()
+                    .find(|(name, _)| name == controller)
+            {
+                state.acceleration = filter.update(acceleration);
+                state.with_accelerometer = true;
+            }
+        }
+        let mut changed = false;
         while file.read_exact(&mut raw).is_ok() {
             let kind = u16::from_ne_bytes([raw[16], raw[17]]);
             let code = u16::from_ne_bytes([raw[18], raw[19]]);
@@ -280,7 +301,11 @@ mod linux {
                         _ => continue,
                     };
                     acceleration[axis] = value as f32 / UNITS_PER_G;
-                    state.acceleration = acceleration;
+                    changed = true;
+                }
+                (EV_SYN, Part::Accelerometer) if changed => {
+                    changed = false;
+                    state.acceleration = filter.update(acceleration);
                     state.with_accelerometer = true;
                 }
                 _ => {}

@@ -185,26 +185,34 @@ fn main() -> ExitCode {
         // What the emulator sees of controllers, for when input does not respond and there is
         // no telling whether the problem is the device, the saved name or the mapping.
         Some("controls") => {
-            let pads = input::gamepads::Gamepads::new();
-            let names = pads.names();
-            match names.is_empty() {
+            let mut desktop = ui::host_input::DesktopInput::start();
+            let names = desktop.gamepads.names();
+            let list = desktop.gamepads.pads();
+            match list.is_empty() {
                 true => println!("no controller seen by the system"),
                 false => {
                     println!("controllers seen, in system order:");
-                    for (i, name) in names.iter().enumerate() {
-                        println!("  {i}: {name}");
+                    for (i, (name, info)) in list.iter().enumerate() {
+                        let hex = |id: Option<u16>| {
+                            id.map_or("?".to_string(), |id| format!("{id:04x}"))
+                        };
+                        println!(
+                            "  {i}: {name} [system {:?}, {}:{}, mapping {}]",
+                            info.os_name,
+                            hex(info.vendor),
+                            hex(info.product),
+                            info.mapping
+                        );
                     }
                 }
             }
             // Each controller's motion sensor: it is what feeds the port's Boomerang, and a
             // controller with a sensor that does not move the Boomerang is usually the device
             // node without permission.
-            let sensors = input::sensors::Sensors::start();
-            let real_boomerangs = input::real_boomerang::RealBoomerangs::start();
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            for i in 0..real_boomerangs.count() {
+            for i in 0..desktop.real_boomerangs.count() {
                 let name = input::real_boomerang::RealBoomerangs::name(i);
-                match real_boomerangs.state(i) {
+                match desktop.real_boomerangs.state(i) {
                     Some(s) if s.permission_denied => {
                         println!("  {name}: NO PERMISSION — the udev rule:");
                         println!("    {}", input::sensors::UDEV_RULE);
@@ -218,11 +226,14 @@ fn main() -> ExitCode {
                 }
             }
             for (i, name) in names.iter().enumerate() {
-                let sensor =
-                    pads.identity(Some(name), i)
-                        .and_then(|(os_name, vendor, product, order)| {
-                            sensors.for_controller(&os_name, vendor, product, order)
-                        });
+                let sensor = desktop
+                    .gamepads
+                    .identity(Some(name), i)
+                    .and_then(|(os_name, vendor, product, order)| {
+                        desktop
+                            .sensors
+                            .for_controller(&os_name, vendor, product, order)
+                    });
                 match sensor {
                     Some(s) if s.permission_denied => {
                         println!(
@@ -256,7 +267,7 @@ fn main() -> ExitCode {
                     },
                 };
                 println!(
-                    "port {}: {}, device {:?}, chosen {:?} -> {found}",
+                    "port {}: {}, device {:?}, chosen {:?} -> {found}, gain {}%",
                     port + 1,
                     match player.enabled {
                         true => "on",
@@ -264,13 +275,23 @@ fn main() -> ExitCode {
                     },
                     player.device_kind,
                     chosen.unwrap_or("none"),
+                    player.motion_gain_percent,
                 );
+                println!(
+                    "    motion: {}",
+                    desktop.port_motion_diagnostic(&settings.controls, port)
+                );
+                if player.needs_recalibration {
+                    println!(
+                        "    motion calibration: NEEDS RECALIBRATION (old calibration discarded)"
+                    );
+                }
             }
             // With `--read`, it stays a while showing what comes in: it is the only way to tell
             // "the controller is not seen" from "the controller is seen and the mapping does not
             // match".
             if args.iter().any(|a| a == "--read") {
-                let mut pads = pads;
+                let pads = &mut desktop.gamepads;
                 println!("reading for 15 seconds — press the buttons");
                 let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
                 let mut before: Vec<String> = vec![String::new(); input::PORTS];
@@ -1490,11 +1511,14 @@ fn windowless_session(
             session.set_port_motion(0, motion);
         } else if let Some(wiimotes) = &wiimote {
             // The same rotation into the Boomerang's frame of reference that the window applies.
-            let [x, y, z] = wiimotes
+            let raw = wiimotes
                 .state(0)
                 .filter(|e| e.with_accelerometer)
                 .map_or([0.0, 0.0, 1.0], |e| e.acceleration);
-            session.set_port_motion(0, [y, x, z]);
+            session.set_port_motion(
+                0,
+                ui::host_input::to_boomerang(ui::host_input::MotionFrame::WiiRemote, raw),
+            );
         } else if let Some(script) = &boomerang {
             // The last motion whose instant has already passed; before the first one, at rest
             // face up.

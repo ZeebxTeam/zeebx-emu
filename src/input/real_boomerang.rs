@@ -24,6 +24,7 @@
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::input::bindings::Source;
+use crate::input::motion_filter::MotionFilter;
 use crate::video::icon::{self, Image};
 
 /// USB vendor and product of the Freescale/TecToy Boomerang receiver.
@@ -169,52 +170,6 @@ impl RealBoomerangState {
         }
         out.extend(self.directions().iter().map(|d| (*d).to_string()));
         out
-    }
-}
-
-/// Low-pass and hysteresis on the accelerometer, to keep the small report jitter from looking like
-/// motion while the controller is being held still for calibration, without adding noticeable lag
-/// when the controller is actually tilted.
-pub struct MotionFilter {
-    smooth: [f32; 3],
-    published: [f32; 3],
-    ready: bool,
-}
-
-impl MotionFilter {
-    /// Exponential smoothing per report; at 125 Hz the response is about 50 ms.
-    const ALPHA: f32 = 0.35;
-    /// Output only moves when the smoothed value differs by more than about one raw count.
-    const HYSTERESIS_G: f32 = 0.02;
-
-    pub fn new() -> Self {
-        Self {
-            smooth: [0.0, 0.0, 1.0],
-            published: [0.0, 0.0, 1.0],
-            ready: false,
-        }
-    }
-
-    pub fn update(&mut self, raw: [f32; 3]) -> [f32; 3] {
-        if !self.ready {
-            self.smooth = raw;
-            self.published = raw;
-            self.ready = true;
-            return raw;
-        }
-        for axis in 0..3 {
-            self.smooth[axis] += (raw[axis] - self.smooth[axis]) * Self::ALPHA;
-            if (self.smooth[axis] - self.published[axis]).abs() > Self::HYSTERESIS_G {
-                self.published[axis] = self.smooth[axis];
-            }
-        }
-        self.published
-    }
-}
-
-impl Default for MotionFilter {
-    fn default() -> Self {
-        Self::new()
     }
 }
 
