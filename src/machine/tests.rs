@@ -983,7 +983,9 @@ fn an_overlay_only_save_joins_the_list_without_dropping_the_rest() {
     std::fs::create_dir_all(&save).unwrap();
     std::fs::write(root.join("a.dat"), b"1").unwrap();
     std::fs::write(root.join("z.dat"), b"1").unwrap();
-    std::fs::write(save.join("m.sv2"), b"partida").unwrap();
+    // The save store holds one folder per module; `fs:/~/m.sv2` lives under `jogo/`.
+    std::fs::create_dir_all(save.join("jogo")).unwrap();
+    std::fs::write(save.join("jogo").join("m.sv2"), b"partida").unwrap();
 
     let mut machine = machine_at(&root);
     machine.vfs.set_save_root(&save);
