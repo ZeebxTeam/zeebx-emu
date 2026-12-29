@@ -42,6 +42,8 @@ icons = ["../../assets/icons/zeebx-512.png", "../../assets/icons/zeebx.ico", "..
 # The Windows Qt, which `windeployqt` gathers in this folder — the DLLs, the plugins and the QML
 # modules — and NSIS installs next to `zeebx-qt.exe`, with the subfolders. It only exists on
 # Windows: on the other systems the path matches nothing, and `cargo packager` includes nothing.
+# The app-local MSVC runtime DLLs are copied into the folder by `tools/ci/windows_runtime.ps1`
+# after `windeployqt` (see `qt.yml`): a clean Windows 10 has no `MSVCP140.dll`/`VCRUNTIME140.dll`.
 # The license text goes in every installer, in a `licenses` folder next to the program (in the
 # `.deb`, in `/usr/lib/<binary>/licenses`; on macOS, in `Contents/Resources/licenses`). See
 # `tools/third_party_notices.py`.

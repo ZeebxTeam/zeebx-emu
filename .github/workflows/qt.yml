@@ -202,7 +202,7 @@ jobs:
           }
 
       - name: cargo-packager
-        run: cargo install cargo-packager --locked
+        run: cargo install cargo-packager --locked --version 0.11.8
 
       # ---------------------------------------------------------------------------------------
       # `zeebx-qt`, the desktop interface. Packaged, opened, signed and uploaded **before** the
@@ -242,9 +242,11 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: cargo packager -p zeebx-standalone-qt --release --formats appimage
 
-      # `windeployqt` gathers in a folder what `zeebx-qt.exe` needs from Qt — the DLLs, the plugins
-      # and the QML modules the `qml/` files import —, and the package configuration tells NSIS to
-      # install the folder next to the executable.
+      # `windeployqt` gathers in a folder what `zeebx-qt.exe` needs from Qt - the DLLs, the plugins
+      # and the QML modules the `qml/` files import -, and the package configuration tells NSIS to
+      # install the folder next to the executable. `windows_runtime.ps1` copies the app-local MSVC
+      # runtime DLLs beside it: Windows 10 does not ship them, and `windeployqt` only drops
+      # `vc_redist.x64.exe` when it finds Visual Studio, which does not run by itself.
       - name: Windows installer
         if: runner.os == 'Windows'
         shell: bash
@@ -254,6 +256,7 @@ jobs:
           windeployqt --release --no-translations \
             --qmldir frontends/qt-standalone/qml \
             --dir target/qt-implantado target/release/zeebx-qt.exe
+          pwsh -NoProfile -File tools/ci/windows_runtime.ps1 target/qt-implantado
           cd frontends/qt-standalone
           cargo packager -p zeebx-standalone-qt --release --formats nsis
 
@@ -332,6 +335,7 @@ jobs:
           windeployqt --release --no-translations \
             --qmldir frontends/htpc/qml \
             --dir target/qt-implantado-htpc target/release/zeebx-htpc.exe
+          pwsh -NoProfile -File tools/ci/windows_runtime.ps1 target/qt-implantado-htpc
           cd frontends/htpc
           cargo packager -p zeebx-htpc --release --formats nsis
 
@@ -353,6 +357,53 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: bash tools/ci/appimage_opens.sh target/pacotes/zeebx-standalone-htpc-${{ matrix.nome }}.AppImage
+
+      # **The installer is what users open, and the installed copy has to start with no Qt or
+      # Visual C++ Runtime on the machine.** Until now only the built binary was opened, with the
+      # runner's Qt on PATH and its Redistributable installed, which hid both a missing Qt plugin
+      # and a missing MSVC runtime. The silent install writes to `RUNNER_TEMP`; the binary runs
+      # with `PATH` reduced to Windows and the Qt variables removed, so every DLL comes from the
+      # install folder. `vc_redist` is intentionally not checked: its DLLs must be app-local.
+      - name: The Windows installers install and open
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($interface in @('qt', 'htpc')) {
+            $setup = "target/pacotes/zeebx-standalone-$interface-windows-x86_64-setup.exe"
+            $dir = Join-Path $env:RUNNER_TEMP "zeebx-installed-$interface"
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            $install = Start-Process -FilePath $setup -ArgumentList @('/S', '/NS', "/D=$dir") -PassThru -Wait
+            if ($install.ExitCode -ne 0) { throw "$setup exited with $($install.ExitCode)" }
+            foreach ($dll in @('vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll', 'msvcp140_1.dll', 'msvcp140_2.dll')) {
+              if (-not (Test-Path (Join-Path $dir $dll))) {
+                throw "$setup did not install $dll: the app will not open on a clean Windows 10"
+              }
+            }
+            $binary = if ($interface -eq 'qt') { 'zeebx-qt.exe' } else { 'zeebx-htpc.exe' }
+            $psi = [System.Diagnostics.ProcessStartInfo]::new()
+            $psi.FileName = Join-Path $dir $binary
+            $psi.Arguments = '--version'
+            $psi.WorkingDirectory = $dir
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+            foreach ($name in @('QT_PLUGIN_PATH', 'QML2_IMPORT_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH', 'QT_ROOT_DIR')) {
+              $psi.EnvironmentVariables.Remove($name)
+            }
+            $probe = [System.Diagnostics.Process]::Start($psi)
+            if (-not $probe.WaitForExit(60000)) {
+              $probe.Kill()
+              throw "$setup installed a $binary that hung"
+            }
+            $stdout = $probe.StandardOutput.ReadToEnd()
+            $stderr = $probe.StandardError.ReadToEnd()
+            if ($probe.ExitCode -ne 0 -or $stdout -notmatch '^zeebx-(qt|htpc) ') {
+              throw "$setup installed a $binary that did not open (exit $($probe.ExitCode), out '$stdout', err '$stderr')"
+            }
+            Write-Host "$setup -> $dir -> $($stdout.Trim())"
+          }
 
       - name: Sign for the updater (HTPC)
         shell: bash
@@ -411,7 +462,7 @@ jobs:
             qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-declarative-dev-tools qmake6
 
       - name: cargo-packager
-        run: cargo install cargo-packager --locked
+        run: cargo install cargo-packager --locked --version 0.11.8
 
       - name: Package
         working-directory: ${{ matrix.pasta }}
