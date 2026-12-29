@@ -403,6 +403,50 @@ ApplicationWindow {
                         text: window.tr("common.folder_missing")
                     }
 
+                    // The folders the game sees as `fs:/card0/` .. `fs:/card3/`: a real SD card's
+                    // root, or a copy of it. Each slot is independent; empty means no card for that
+                    // slot, and its path stays the device folder.
+                    SectionTitle {
+                        text: window.tr("settings.cards_folder")
+                        description: window.tr("settings.cards_folder.hint")
+                    }
+                    Repeater {
+                        model: 4
+                        delegate: ColumnLayout {
+                            required property int index
+                            Layout.fillWidth: true
+                            spacing: 2
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Label {
+                                    Layout.preferredWidth: 70
+                                    font.family: "monospace"
+                                    text: "fs:/card" + index
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideMiddle
+                                    font.family: "monospace"
+                                    text: window.dependsOn([cfg.version], cfg.cardDir(index))
+                                }
+                                Button {
+                                    text: window.tr("settings.browse")
+                                    onClicked: cfg.chooseCardDir(index)
+                                }
+                                Button {
+                                    visible: window.dependsOn([cfg.version], cfg.cardDir(index).length > 0)
+                                    text: window.tr("settings.cards_folder.default")
+                                    onClicked: cfg.useDefaultCardDir(index)
+                                }
+                            }
+                            Label {
+                                visible: window.dependsOn([cfg.version], cfg.cardDirMissing(index))
+                                color: Theme.warning
+                                text: window.tr("common.folder_missing")
+                            }
+                        }
+                    }
+
                     // The default lives in `~/.config`, which is hidden: that is why the path shows
                     // even with no choice made, and there is the open button. See
                     // `docs/implementation/22-screenshots.md`.

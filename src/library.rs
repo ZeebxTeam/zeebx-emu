@@ -440,6 +440,22 @@ pub fn extensions(mod_path: &Path) -> Vec<(PathBuf, Vec<u32>)> {
         .collect()
 }
 
+/// The classes the module's own `.mif` declares it **requires**.
+///
+/// An applet's manifest carries the ClassIDs it depends on as 8-byte class records (the same
+/// shape an extension `.mif` uses to say what it provides; having an applet is what tells one
+/// from the other). The console uses them to grant services: `0x0101414E`
+/// (`AEECLSID_CARD0_ACCESS`) is what opens `fs:/card0/`.
+pub fn required_classes(mod_path: &Path) -> Vec<u32> {
+    manifest_paths(mod_path)
+        .iter()
+        .filter_map(|p| std::fs::read(p).ok())
+        .filter_map(|data| MifFile::parse(&data).ok())
+        .find(|mif| mif.main_applet().is_some())
+        .map(|mif| mif.classes)
+        .unwrap_or_default()
+}
+
 /// The `.mod` files under a directory, down to `depth` levels.
 fn collect_modules(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -758,5 +774,38 @@ mod tests {
     fn a_missing_dir_returns_an_empty_list() {
         let games = scan(&std::env::temp_dir().join("zeebx-nao-existe-mesmo"));
         assert!(games.is_empty());
+    }
+
+    /// The `.mif` dependency records are what grants `fs:/card0/` (`0x0101414E`) on the console;
+    /// the library reads them from the `.mif` that goes with the `.mod`.
+    #[test]
+    fn required_classes_reads_the_dependency_records_of_the_mif() {
+        let root = std::env::temp_dir().join(format!("zeebx-required-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("mod/1")).unwrap();
+        std::fs::create_dir_all(root.join("mif")).unwrap();
+        let mut mif = vec![0u8; 0x48];
+        mif[0..2].copy_from_slice(&0x0011u16.to_le_bytes());
+        mif[0x10..0x14].copy_from_slice(&0x20u32.to_le_bytes());
+        mif[0x14..0x18].copy_from_slice(&2u32.to_le_bytes());
+        for (i, offset) in [0x2cu32, 0x40, 0x48].iter().enumerate() {
+            mif[0x20 + i * 4..0x24 + i * 4].copy_from_slice(&offset.to_le_bytes());
+        }
+        // Section 1: the applet record (20 bytes with the two zero fields).
+        mif[0x2c..0x30].copy_from_slice(&0x0BE0_7003u32.to_le_bytes());
+        // Section 2: the dependency record (8 bytes: ClassID + zero).
+        mif[0x40..0x44].copy_from_slice(&0x0101_414Eu32.to_le_bytes());
+        std::fs::write(root.join("mif/1.mif"), &mif).unwrap();
+        let module = root.join("mod/1/x.mod");
+        std::fs::write(&module, []).unwrap();
+
+        assert_eq!(applet_clsid(&module), Some(0x0BE0_7003));
+        assert_eq!(required_classes(&module), [0x0101_414E]);
+        // A sibling module without a `.mif` asks for nothing.
+        let other = root.join("mod/2/y.mod");
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&other, []).unwrap();
+        assert!(required_classes(&other).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

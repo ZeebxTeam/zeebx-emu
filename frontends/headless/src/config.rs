@@ -487,6 +487,22 @@ pub fn from_text(text: &str) -> LoadedConfig {
     if let Some(v) = ini.get("system", "language") {
         settings.language = Some(unquoted(&v.text).to_string());
     }
+    // The SD card slots: `card0 = /path` mounts that folder as `fs:/card0/`, and so on.
+    for slot in 0..4 {
+        let name = format!("card{slot}");
+        if let Some(v) = ini.get("system", &name) {
+            let path = PathBuf::from(unquoted(&v.text));
+            if !path.as_os_str().is_empty() {
+                settings.drives.insert(
+                    name,
+                    zeebx::ui::settings::DriveSetting {
+                        path,
+                        writable: true,
+                    },
+                );
+            }
+        }
+    }
     if let Some(v) = ini.get("system", "seconds") {
         match v.text.parse::<u32>() {
             Ok(0) => headless.seconds = None,
@@ -863,6 +879,21 @@ mod tests {
         let second = ports.player(1).unwrap();
         assert!(second.enabled);
         assert_eq!(second.device_kind, Device::Keyboard);
+    }
+
+    /// `[system] card0 = /path` mounts that folder as `fs:/card0/`, the console's SD card slot.
+    #[test]
+    fn the_card_slots_come_from_the_ini() {
+        let loaded = from_text("[system]\ncard0 = /media/eu/SD\ncard2 = \"/tmp/card two\"\n");
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        let drives = loaded.settings.drive_mounts();
+        assert_eq!(drives.len(), 2, "{drives:?}");
+        assert_eq!(drives[0].name, "card0");
+        assert_eq!(drives[0].path, PathBuf::from("/media/eu/SD"));
+        assert_eq!(drives[1].name, "card2");
+        assert_eq!(drives[1].path, PathBuf::from("/tmp/card two"));
+        assert!(drives.iter().all(|drive| drive.writable));
+        assert!(loaded.settings.drives.get("card1").is_none());
     }
 
     /// Issue #142 without a window: the keys that push the sticks, and the modifier, with the

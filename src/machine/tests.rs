@@ -1079,6 +1079,178 @@ fn the_end_of_enumeration_leaves_the_error_brew_specifies() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A mounted removable drive answers `fs:/card0/...` from its host folder, and only an applet
+/// whose `.mif` declares `AEECLSID_CARD0_ACCESS` sees it, as on the console.
+#[test]
+fn a_mounted_card_is_the_host_folder_and_requires_the_mif_dependency() {
+    let base = std::env::temp_dir().join(format!("zeebx-testes-card0-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("jogo");
+    let sd = base.join("sd");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(sd.join("games/sa1")).unwrap();
+    std::fs::write(sd.join("games/sa1/level.prs"), b"fase").unwrap();
+    std::fs::write(sd.join("games/sa1/note.txt"), b"abcde").unwrap();
+
+    let mut machine = machine_at(&root);
+    machine.mount_drive("card0", &sd, true);
+    let mgr = machine.new_object(Interface::FileMgr).unwrap();
+    let path = loader::HEAP_BASE;
+    machine
+        .cpu
+        .write_mem(path, b"fs:/card0/games/sa1/level.prs\0")
+        .unwrap();
+    let test = |machine: &mut Machine<UnicornCpu>| {
+        call(
+            machine,
+            Interface::FileMgr,
+            slot_of(Interface::FileMgr, "Test"),
+            [mgr, path, 0, 0],
+        )
+    };
+    let open = |machine: &mut Machine<UnicornCpu>, mode: u32| {
+        call(
+            machine,
+            Interface::FileMgr,
+            slot_of(Interface::FileMgr, "OpenFile"),
+            [mgr, path, mode, 0],
+        )
+    };
+
+    // Without the dependency the mounted drive does not exist for the applet.
+    assert_eq!(test(&mut machine), EUNSUPPORTED);
+    assert_eq!(open(&mut machine, 0), 0);
+
+    // With `0x0101414E` in the `.mif` the file opens from the host folder.
+    machine.set_mif_classes([CARD0_ACCESS]);
+    assert_eq!(test(&mut machine), SUCCESS);
+    let handle = open(&mut machine, 0);
+    assert_ne!(handle, 0, "the file inside fs:/card0/ opens");
+    let buffer = loader::HEAP_BASE + 0x200;
+    let read = call(
+        &mut machine,
+        Interface::File,
+        slot_of(Interface::File, "Read"),
+        [handle, buffer, 4, 0],
+    );
+    assert_eq!(read, 4);
+    let mut got = [0u8; 4];
+    machine.cpu.read_mem(buffer, &mut got).unwrap();
+    assert_eq!(&got, b"fase");
+    call(
+        &mut machine,
+        Interface::File,
+        slot_of(Interface::File, "Release"),
+        [handle, 0, 0, 0],
+    );
+
+    // The listing comes from the drive folder.
+    machine
+        .cpu
+        .write_mem(path, b"fs:/card0/games/sa1\0")
+        .unwrap();
+    let info = loader::HEAP_BASE + 0x300;
+    call(
+        &mut machine,
+        Interface::FileMgr,
+        slot_of(Interface::FileMgr, "EnumInit"),
+        [mgr, path, FALSE, 0],
+    );
+    let mut listed = Vec::new();
+    while call(
+        &mut machine,
+        Interface::FileMgr,
+        slot_of(Interface::FileMgr, "EnumNext"),
+        [mgr, info, 0, 0],
+    ) == TRUE
+    {
+        listed.push(machine.cpu.read_cstring(info + 12, MAX_FILE_NAME));
+    }
+    assert_eq!(
+        listed,
+        ["fs:/card0/games/sa1/level.prs", "fs:/card0/games/sa1/note.txt"]
+    );
+
+    // Free space comes from the host file system of the drive folder.
+    machine.cpu.write_mem(path, b"fs:/card0/\0").unwrap();
+    let total = loader::HEAP_BASE + 0x400;
+    let free = loader::HEAP_BASE + 0x404;
+    let space = call(
+        &mut machine,
+        Interface::FileMgr,
+        slot_of(Interface::FileMgr, "GetFreeSpaceEx"),
+        [mgr, path, total, free],
+    );
+    assert_eq!(space, SUCCESS);
+    assert!(machine.cpu.read_u32(total).unwrap() > 0);
+
+    // A file the applet creates lands in the drive folder, not in the device one.
+    machine
+        .cpu
+        .write_mem(path, b"fs:/card0/games/sa1/new.sav\0")
+        .unwrap();
+    let created = open(&mut machine, OFM_CREATE);
+    assert_ne!(created, 0);
+    call(
+        &mut machine,
+        Interface::File,
+        slot_of(Interface::File, "Release"),
+        [created, 0, 0, 0],
+    );
+    assert!(sd.join("games/sa1/new.sav").is_file());
+    assert!(!machine.file_root().join("games/sa1/new.sav").exists());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// A file is also reached by name outside the `IFileMgr`, and the permission holds there too.
+#[test]
+fn the_card_permission_holds_outside_the_file_manager() {
+    let base = std::env::temp_dir().join(format!("zeebx-testes-card0-gate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (root, sd) = (base.join("jogo"), base.join("sd"));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&sd).unwrap();
+    std::fs::write(sd.join("som.wav"), b"RIFF").unwrap();
+    std::fs::write(root.join("local.wav"), b"RIFF").unwrap();
+
+    let mut machine = machine_at(&root);
+    machine.mount_drive("card0", &sd, true);
+    let name = loader::HEAP_BASE;
+    let media = loader::HEAP_BASE + 0x100;
+    let database = loader::HEAP_BASE + 0x200;
+    let mgr = machine.new_object(Interface::SqlMgr).unwrap();
+    let sound = |machine: &mut Machine<UnicornCpu>, file: &[u8]| {
+        machine.cpu.write_mem(name, file).unwrap();
+        machine.cpu.write_u32(media, MMD_FILE_NAME).unwrap();
+        machine.cpu.write_u32(media + 4, name).unwrap();
+        machine.cpu.write_u32(media + 8, 0).unwrap();
+        !matches!(machine.read_media_data(media).unwrap(), Delivery::Nothing)
+    };
+    let open_database = |machine: &mut Machine<UnicornCpu>| {
+        machine.cpu.write_mem(name, b"fs:/card0/x.db\0").unwrap();
+        call(
+            machine,
+            Interface::SqlMgr,
+            slot_of(Interface::SqlMgr, "OpenDatabase"),
+            [mgr, name, database, 0],
+        )
+    };
+
+    assert!(!sound(&mut machine, b"fs:/card0/som.wav\0"));
+    assert!(sound(&mut machine, b"local.wav\0"), "the game's own file is not affected");
+    machine.cpu.write_mem(name, b"fs:/card0/som.wav\0").unwrap();
+    assert!(machine.open_res_file(name).is_none());
+    assert!(machine.missing_files.contains("fs:/card0/som.wav"), "refused before the disk");
+    assert_eq!(open_database(&mut machine), EFAILED);
+    assert!(!sd.join("x.db").exists(), "a refused database must not be created on the card");
+
+    machine.set_mif_classes([CARD0_ACCESS]);
+    assert!(sound(&mut machine, b"fs:/card0/som.wav\0"));
+    assert_eq!(open_database(&mut machine), SUCCESS);
+    drop(machine);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
 #[test]
 fn preferences_come_back_as_they_were_written() {
     let module = loader::load(&module_calling_malloc()).unwrap();

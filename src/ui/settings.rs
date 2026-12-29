@@ -312,6 +312,27 @@ impl Default for Audio {
     }
 }
 
+/// One removable drive as configured: the host folder that answers `fs:/<name>/` and whether
+/// the guest may write there.
+///
+/// An SD card is a writable medium, so `writable` defaults to true and only a read-only source
+/// (an archive carved to a folder, a locked card image) needs `false`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DriveSetting {
+    pub path: PathBuf,
+    pub writable: bool,
+}
+
+impl Default for DriveSetting {
+    fn default() -> Self {
+        Self {
+            path: PathBuf::new(),
+            writable: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -323,6 +344,13 @@ pub struct Settings {
     pub theme: Option<String>,
     /// Where to look for games.
     pub roms_dir: Option<PathBuf>,
+    /// Removable drives the guest finds at the top of `fs:/` (`card0` -> `fs:/card0/`).
+    ///
+    /// The key is the guest name (`card0`..`card3`, the console's SD card slots); the value is
+    /// the host folder that replaces the device folder of that name, plus whether it is
+    /// writable. Empty when nothing is mounted: `fs:/card0/` then stays `aparelho/card0/`, as it
+    /// always was.
+    pub drives: std::collections::BTreeMap<String, DriveSetting>,
     /// The Z-Wheel package: opens from the top bar and lends its covers to the library.
     pub z_wheel_path: Option<PathBuf>,
     /// Where screenshots are written. `None` is the default folder, see
@@ -1233,6 +1261,21 @@ impl Settings {
     pub fn save(&self) -> std::io::Result<()> {
         self.save_to(&settings_path())
     }
+
+    /// The removable drives to mount, in name order, skipping entries with no folder chosen.
+    pub fn drive_mounts(&self) -> Vec<crate::storage::DriveMount> {
+        self.drives
+            .iter()
+            .filter(|(name, drive)| {
+                !name.trim_matches('/').is_empty() && !drive.path.as_os_str().is_empty()
+            })
+            .map(|(name, drive)| crate::storage::DriveMount {
+                name: name.trim_matches('/').to_string(),
+                path: drive.path.clone(),
+                writable: drive.writable,
+            })
+            .collect()
+    }
 }
 
 /// The label of an internal resolution factor: the factor, the size and the market reference.
@@ -1303,6 +1346,15 @@ mod tests {
             language: Some("pt-BR".into()),
             theme: Some("esmeralda".into()),
             roms_dir: Some(PathBuf::from("/jogos/zeebo")),
+            drives: [(
+                "card0".to_string(),
+                DriveSetting {
+                    path: PathBuf::from("/media/sd"),
+                    writable: true,
+                },
+            )]
+            .into_iter()
+            .collect(),
             z_wheel_path: Some(PathBuf::from("/jogos/Z-Wheel.zip")),
             screenshots_dir: Some(PathBuf::from("/imagens/zeebo")),
             shortcuts: Shortcuts {

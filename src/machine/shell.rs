@@ -142,7 +142,7 @@ impl<C: CpuBackend> Machine<C> {
             .read_cstring(self.cpu.read_reg(Reg::R1), MAX_STRING);
         let id = self.cpu.read_reg(Reg::R2) as u16;
         let cls = self.cpu.read_reg(Reg::R3);
-        let Some(path) = self.vfs.resolve(&guest_path) else {
+        let Some(path) = self.guest_file(&guest_path) else {
             self.missing_files.insert(guest_path);
             return Ok(0);
         };
@@ -243,7 +243,7 @@ impl<C: CpuBackend> Machine<C> {
             0 => self.default_res_file()?,
             _ => {
                 let guest_path = self.cpu.read_cstring(pointer, MAX_STRING);
-                match self.vfs.resolve(&guest_path) {
+                match self.guest_file(&guest_path) {
                     Some(path) => path,
                     None => {
                         self.missing_files.insert(guest_path);

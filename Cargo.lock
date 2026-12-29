@@ -5630,9 +5630,9 @@ dependencies = [
 
 [[package]]
 name = "zeebx-core"
-version = "0.1.4"
+version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d688ba154a4571c213aee2f3ccb76048406b3fe153db81a669f097dfe7445ed"
+checksum = "c289f49afbcd8b5b384ec0d382817a95113581197861212e61206422a8dc9bf3"
 dependencies = [
  "crc32fast",
  "rusqlite",
