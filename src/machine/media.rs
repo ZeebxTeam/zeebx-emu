@@ -580,8 +580,15 @@ impl<C: CpuBackend> Machine<C> {
         let bank = self.sound_bank.as_ref()?;
         // **The bank's rate is not the table's.** See [`crate::audio::soundfont::BANK_RATE`]: the
         // `.sf2` samples are recorded at 44.1 kHz, and synthesizing at 22.05 cut their brightness
-        // before the mixer had any chance to resample back.
-        crate::audio::soundfont::play(bank, bytes, crate::audio::soundfont::rate())
+        // before the mixer had any chance to resample back. The render runs on the MIDI worker
+        // unless the audio is being captured; the parse and the refusal stay here so a broken
+        // score still falls back to the table.
+        match self.synchronous_audio {
+            true => crate::audio::soundfont::play(bank, bytes, crate::audio::soundfont::rate()),
+            false => {
+                crate::audio::soundfont::play_nonblocking(bank, bytes, crate::audio::soundfont::rate())
+            }
+        }
     }
 
     /// Without the feature, the path is always the timbre table.
@@ -591,7 +598,7 @@ impl<C: CpuBackend> Machine<C> {
     }
 
     /// Decodes a sound by what it is, not by its name.
-    fn decode_sound(&mut self, bytes: &[u8]) -> MediaPayload {
+    pub(super) fn decode_sound(&mut self, bytes: &[u8]) -> MediaPayload {
         // RIFF/WAVE first because it is what almost every sound is, and the cheapest to
         // recognize. MP3 next: it is the format of the **music**, and while it did not exist here,
         // effects played and soundtracks didn't, in any game.
@@ -612,24 +619,14 @@ impl<C: CpuBackend> Machine<C> {
                         Some(sound)
                     }
                     None => match {
-                        let t_midi = std::time::Instant::now();
-                        // On the Vita the long synthesis runs on a thread. On the frame's
-                        // thread it holds the picture until the whole song exists.
-                        let dec = if cfg!(target_os = "vita") {
-                            crate::audio::midi::decode_nonblocking(bytes)
-                        } else {
-                            crate::audio::midi::decode(bytes)
+                        // Long tracks go to the MIDI worker on every platform now; the short
+                        // effects still stay on this thread, and a capture forces every track
+                        // onto this thread so the WAV follows the virtual clock.
+                        let dec = match self.synchronous_audio {
+                            true => crate::audio::midi::decode(bytes),
+                            false => crate::audio::midi::decode_nonblocking(bytes),
                         };
-                        if let Some(ref sound) = dec {
-                            let dur_s = sound.n_samples() as f64 / sound.rate.max(1) as f64;
-                            crate::logging!(
-                                crate::logging::Level::Info,
-                                "midi",
-                                "timbre table: {} bytes of SMF -> {:.1}s of audio synthesized in {:.1}ms",
-                                bytes.len(),
-                                dur_s,
-                                t_midi.elapsed().as_secs_f64() * 1000.0
-                            );
+                        if dec.is_some() {
                             self.assumptions.insert(concat!(
                                 "MIDI music is synthesized here, with approximate timbre — ",
                                 "the console's instrument bank is in the firmware we have not read yet"

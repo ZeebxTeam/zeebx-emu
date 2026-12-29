@@ -1884,6 +1884,7 @@ fn run_frames(
     let recorder = dump_audio.map(|_| {
         let mixer = audio::Mixer::silent(RECORD_RATE);
         machine.set_audio(Some(mixer.clone()));
+        machine.set_synchronous_audio(true);
         mixer
     });
     let mut recorded: Vec<f32> = Vec::new();

@@ -2838,6 +2838,9 @@ pub struct Machine<C: CpuBackend> {
     media_payloads: HashMap<u64, MediaPayload>,
     /// Where the sound goes, when there is somewhere for it to go.
     audio: Option<crate::audio::Mixer>,
+    /// Whether MIDI must be synthesized on the caller's thread because the audio is being captured
+    /// on the virtual clock. See [`Machine::set_synchronous_audio`].
+    synchronous_audio: bool,
     /// The last frame the game presented, in RGB565 words and at screen size.
     ///
     /// Kept at `eglSwapBuffers` because that is where the frame is ready: reading the buffer at the
@@ -3433,6 +3436,7 @@ impl<C: CpuBackend> Machine<C> {
             media: HashMap::new(),
             media_payloads: HashMap::new(),
             audio: None,
+            synchronous_audio: false,
             gl_last_frame_words: Vec::new(),
             gl_frame_pending: false,
             gpu_without_frame: false,

@@ -1461,6 +1461,7 @@ impl Session {
     pub fn record_audio(&mut self, rate: u32) -> crate::audio::Mixer {
         let mixer = crate::audio::Mixer::silent(rate);
         self.machine.set_audio(Some(mixer.clone()));
+        self.machine.set_synchronous_audio(true);
         mixer
     }
 
